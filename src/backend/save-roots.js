@@ -8,6 +8,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { loginUserIds, accountId } = require('./save-steam.js');
 
 const STEAM64 = /^7656119\d{10}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -17,19 +18,37 @@ const CLEAR_LEAD_MS = 10 * 60 * 1000; // a folder this much newer than the rest 
 const split = (p) => String(p || '').split(/[\\/]+/).filter(Boolean);
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 function joinSegs(first, segs) {
-  // keep the drive root ("C:" -> "C:\")
-  const root = /^[a-z]:$/i.test(first) ? first + path.sep : first;
+  // keep the root: "C:" -> "C:\\", and on Linux "home" -> "/home"
+  const root = /^[a-z]:$/i.test(first) ? first + path.sep : path.sep === '/' ? '/' + first : first;
   return segs.length ? path.join(root, ...segs) : root;
 }
+const isWinPath = (p) => /^[a-z]:([\\/]|$)/i.test(String(p || ''));
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } };
 
-/** Steam account IDs with a folder in <steamDir>\userdata. */
+/**
+ * Steam account IDs on this PC: a folder in <steamDir>/userdata, or an account
+ * signed in before (config/loginusers.vdf). Takes one Steam folder or several
+ * (Linux: native and Flatpak Steam).
+ */
 function steamAccounts(steamDir) {
-  if (!steamDir) return [];
-  try {
-    return fs.readdirSync(path.join(steamDir, 'userdata'), { withFileTypes: true })
-      .filter((e) => e.isDirectory() && ACCOUNT.test(e.name)).map((e) => e.name);
-  } catch (_) { return []; }
+  const out = [];
+  const add = (id) => { if (id && ACCOUNT.test(id) && !out.includes(id)) out.push(id); };
+  for (const dir of [].concat(steamDir || []).filter(Boolean)) {
+    try {
+      for (const e of fs.readdirSync(path.join(dir, 'userdata'), { withFileTypes: true })) if (e.isDirectory()) add(e.name);
+    } catch (_) {}
+    try {
+      for (const id of loginUserIds(fs.readFileSync(path.join(dir, 'config', 'loginusers.vdf'), 'utf8'))) add(accountId(id));
+    } catch (_) {}
+  }
+  return out;
+}
+
+/** The Windows profile folder of a path inside a Wine/Proton prefix (…/pfx/drive_c/users/steamuser), or null. */
+function prefixHomeOf(dir) {
+  const s = String(dir || '');
+  const m = /^(.*?[\\/]drive_c[\\/]users[\\/][^\\/]+)(?:[\\/]|$)/i.exec(s);
+  return m && !/[\\/]users[\\/]public$/i.test(m[1]) ? m[1] : null;
 }
 
 /**
@@ -60,6 +79,9 @@ function describeSaveDir(dir, { accounts = [], installDir = null, home = null } 
   const out = { dir: String(dir || '') };
   if (installDir) out.installDir = String(installDir);
   if (home) out.home = String(home);
+  // saves in a Proton prefix: its profile folder stands for C:\Users\<name>
+  const winHome = prefixHomeOf(dir);
+  if (winHome) out.winHome = winHome;
   const segs = split(dir);
   for (let i = segs.length - 1; i >= 1; i--) {
     const kind = idKind(segs[i], { accounts });
@@ -104,17 +126,40 @@ function pickChild(children, tail) {
   return { pending: 'choose', choices: children.map(withTail) };
 }
 
-/** A path from the backup's PC, here: same place under this game's install folder or this user's profile. */
-function localize(dir, source, { installDir = null, home = null } = {}) {
+/**
+ * A path from the backup's PC, here: same place under this game's install
+ * folder or this user's profile. Windows and Linux both ways: a Windows
+ * profile (C:\Users\a) is a Proton prefix's steamuser folder on Linux
+ * (prefixHome), and a prefix's steamuser folder is the profile on Windows.
+ */
+function localize(dir, source, { installDir = null, home = null, prefixHome = null } = {}) {
   if (!dir) return [];
   const out = [];
+  const d = split(dir);
   const under = (base, root) => {
     if (!base || !root) return null;
-    const b = split(base), r = split(root), d = split(dir);
+    const b = split(base), r = split(root);
     if (b.length > d.length || !b.every((s, i) => same(s, d[i]))) return null;
     return joinSegs(r[0], [...r.slice(1), ...d.slice(b.length)]);
   };
-  for (const p of [under(source.installDir, installDir), under(source.home, home), dir]) {
+  // no install folder recorded: a Steam game's own folder (steamapps/common/<name>) still lines up
+  const steamGame = () => {
+    if (source.installDir || !installDir) return null;
+    const i = d.findIndex((s, k) => same(s, 'steamapps') && same(d[k + 1] || '', 'common') && same(d[k + 2] || '', path.basename(installDir)));
+    return i < 0 ? null : under(joinSegs(d[0], d.slice(1, i + 3)), installDir);
+  };
+  // a Windows profile path here: the prefix's profile on Linux, this profile on Windows
+  const winProfile = prefixHome || (isWinPath(home) ? home : null);
+  const tries = [
+    under(source.installDir, installDir),
+    steamGame(),
+    isWinPath(source.home) ? under(source.home, winProfile) : under(source.home, home),
+    under(source.winHome, winProfile),
+    // the rest of C:\ (ProgramData, Public) inside the prefix
+    prefixHome && isWinPath(dir) && same(d[0], 'C:') ? under('C:', path.dirname(path.dirname(prefixHome))) : null,
+    dir,
+  ];
+  for (const p of tries) {
     if (p && !out.some((x) => same(x, p))) out.push(p);
   }
   return out;
@@ -138,9 +183,10 @@ function fromContainer(container, source) {
  * @param {string[]} [p.topNames]    first path segment of each file in the backup
  * @param {string} [p.installDir]    this game's install folder here
  * @param {string} [p.home]          this user's profile folder
+ * @param {string} [p.prefixHome]    Linux: the game's Proton prefix profile (…/pfx/drive_c/users/steamuser)
  * @returns {{target: string} | {pending: 'folder'} | {pending: 'choose', choices: object[]}}
  */
-function resolveRestoreTarget({ chosen = null, source = null, exact = false, accounts = [], topNames = [], installDir = null, home = null }) {
+function resolveRestoreTarget({ chosen = null, source = null, exact = false, accounts = [], topNames = [], installDir = null, home = null, prefixHome = null }) {
   const src = source && source.kind && source.id && Array.isArray(source.head) && Array.isArray(source.tail) ? source : null;
   if (chosen && exact) return { target: chosen };
 
@@ -178,15 +224,15 @@ function resolveRestoreTarget({ chosen = null, source = null, exact = false, acc
   // no save folder set on this PC: work it out from where the backup came from
   if (!source || !source.dir) return { pending: 'folder' };
   if (!src) {
-    const dir = localize(source.dir, source, { installDir, home }).find(isDir);
+    const dir = localize(source.dir, source, { installDir, home, prefixHome }).find(isDir);
     return dir ? { target: dir } : { pending: 'folder' };
   }
   const container = joinSegs(src.head[0], src.head.slice(1));
-  for (const c of localize(container, source, { installDir, home })) {
+  for (const c of localize(container, source, { installDir, home, prefixHome })) {
     const r = fromContainer(c, src);
     if (r) return r;
   }
   return { pending: 'folder' };
 }
 
-module.exports = { steamAccounts, idKind, describeSaveDir, idChildren, resolveRestoreTarget, localize };
+module.exports = { steamAccounts, idKind, describeSaveDir, idChildren, resolveRestoreTarget, localize, prefixHomeOf };

@@ -55,11 +55,13 @@ function ageAll(dir, ageMs) {
     assert.strictEqual(describeSaveDir('C:\\Users\\a\\Saved Games\\Game').id, undefined, 'no ID in the path');
 
     // a path from the other PC, moved to this game's install folder / this profile
+    // (Windows paths, checked on any OS: compare with one kind of slash)
+    const slashes = (x) => [].concat(x).map((p) => p.replace(/[\\/]+/g, '/'));
     assert.deepStrictEqual(
-      localize('C:\\Games\\PBZ\\Saved', { installDir: 'C:\\Games\\PBZ', home: 'C:\\Users\\a' }, { installDir: 'D:\\Lib\\PBZ', home: 'C:\\Users\\b' }),
-      [path.join('D:\\', 'Lib', 'PBZ', 'Saved'), 'C:\\Games\\PBZ\\Saved']);
+      slashes(localize('C:\\Games\\PBZ\\Saved', { installDir: 'C:\\Games\\PBZ', home: 'C:\\Users\\a' }, { installDir: 'D:\\Lib\\PBZ', home: 'C:\\Users\\b' })),
+      ['D:/Lib/PBZ/Saved', 'C:/Games/PBZ/Saved']);
     assert.deepStrictEqual(
-      localize('C:\\Users\\a\\AppData\\Local\\G', { home: 'C:\\Users\\a' }, { home: 'E:\\Home\\b' })[0], path.join('E:\\', 'Home', 'b', 'AppData', 'Local', 'G'));
+      slashes(localize('C:\\Users\\a\\AppData\\Local\\G', { home: 'C:\\Users\\a' }, { home: 'E:\\Home\\b' })[0]), ['E:/Home/b/AppData/Local/G']);
 
     // ---- the archive keeps where the saves were; older archives have none
     {
