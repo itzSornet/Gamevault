@@ -11,6 +11,8 @@ const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
 const platform = require('./src/backend/platform.js');
+const launchPlan = require('./src/backend/launch-plan.js');
+const os = require('os');
 
 const { DATA_PATH, loadGames, saveGames, lastLoadIssue, cacheImage, cacheGameImages, normalizeLegacyFileUrl, loadConfig, saveConfig, mergeConfig, publicConfig } = require('./src/backend/data.js');
 const { resolveSteamInstallDir, findMainExe } = require('./src/backend/scanner.js');
@@ -274,6 +276,21 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
     startTracking(sid, exePath, installDir, steamAppId);
     shell.openExternal(`steam://rungameid/${steamAppId}`).catch((err) => fail(`Failed to open Steam:\n${err.message}`));
     afterLaunch();
+  } else if (pathToLaunch && platform.isLaunchUri(pathToLaunch) && process.platform === 'linux') {
+    // lutris:rungameid/3, heroic://launch/gog/123, bottles:run/…, steam://…
+    // go to the desktop's handler for the scheme through xdg-open
+    const uriAppId = platform.steamAppIdFromUri(pathToLaunch) || steamAppId;
+    const scheme = launchPlan.uriScheme(pathToLaunch);
+    if (!hasSchemeHandler(scheme)) {
+      fail(`Nothing on this PC opens ${scheme}: links, so ${pathToLaunch} can't start.\n\nIs its launcher installed? A Flatpak launcher may need to be opened once first.`);
+      return;
+    }
+    const plan = launchPlan.uriCommand(pathToLaunch);
+    spawnLinuxHelper(plan, {
+      onStarted: () => { startTracking(sid, platform.isLaunchUri(exePath) ? '' : exePath, installDir, uriAppId); afterLaunch(); },
+      onFailed: (why) => fail(`Failed to launch game:\n${pathToLaunch}\n\n${why}`),
+      noHandler: `Nothing on this PC opens ${pathToLaunch.split(':')[0]}: links. Is its launcher installed?`,
+    });
   } else if (pathToLaunch && platform.isLaunchUri(pathToLaunch)) {
     // steam://, com.epicgames.launcher://, uplay://, origin2://, battlenet://...
     const uriAppId = platform.steamAppIdFromUri(pathToLaunch) || steamAppId;
@@ -304,12 +321,30 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
       return;
     }
 
+    if (launchPlan.isDesktopFile(pathToLaunch)) {
+      // a .desktop entry runs with its own Exec, Path and environment
+      const plan = launchPlan.desktopCommand(pathToLaunch, commandExists);
+      if (!plan) { fail('Opening a .desktop entry needs gio or gtk-launch, and neither is installed.'); return; }
+      spawnLinuxHelper(plan, {
+        onStarted: () => { startTracking(sid, launchPlan.isDesktopFile(exePath) ? '' : exePath, installDir, steamAppId); afterLaunch(); },
+        onFailed: (why) => fail(`Failed to launch game:\n${pathToLaunch}\n\n${why}`),
+      });
+      return;
+    }
+
     const kind = platform.classifyExecutable(pathToLaunch);
-    const detectedProton = (protonPath && fs.existsSync(protonPath)) ? protonPath : platform.findProton();
+    const typedProton = protonPath ? launchPlan.expandHome(protonPath, os.homedir()) : '';
+    if (typedProton && !fs.existsSync(typedProton)) {
+      fail(`The Proton set for this game was not found:\n${typedProton}\n\nPick another one in Edit → Launch & tracking, or clear it to use the one GameVault finds.`);
+      return;
+    }
+    const detectedProton = typedProton || platform.findProton();
+    const winePrefix = launchOpts.winePrefix ? launchPlan.expandHome(launchOpts.winePrefix, os.homedir()) : '';
     const runner = platform.pickRunner(requestedRunner, {
       kind,
       hasWine: commandExists('wine'),
       hasProton: !!detectedProton,
+      hasWinePrefix: !!winePrefix,
     });
 
     const effectiveProton = runner === 'proton' ? detectedProton : '';
@@ -339,26 +374,24 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
 
     try {
       const { spawn } = require('child_process');
-      const gameDir = installDir || path.dirname(pathToLaunch);
-
-      let cmd = pathToLaunch;
-      let argv = launchArgs.slice();
-      let env = process.env;
-
-      if (runner === 'wine') {
-        cmd = 'wine';
-        argv = [pathToLaunch, ...argv];
-      } else if (runner === 'proton') {
-        const steamRoot = path.resolve(effectiveProton, '..', '..', '..', '..');
-        const prefix = path.join(steamRoot, 'steamapps', 'compatdata', String(steamAppId || sid));
-        try { fs.mkdirSync(prefix, { recursive: true }); } catch (e) {}
-        env = { ...process.env, STEAM_COMPAT_DATA_PATH: prefix, STEAM_COMPAT_CLIENT_INSTALL_PATH: steamRoot };
-        cmd = effectiveProton;
-        argv = ['run', pathToLaunch, ...argv];
-      } else if (kind === 'script' && process.platform !== 'win32') {
-        cmd = '/bin/sh';
-        argv = [pathToLaunch, ...argv];
-      }
+      const plan = launchPlan.planLinuxSpawn({
+        target: pathToLaunch,
+        kind,
+        runner,
+        protonPath: effectiveProton,
+        winePrefix,
+        steamClientRoot: runner === 'proton' ? platform.findSteamClientRoot() : '',
+        steamAppId,
+        gameId: sid,
+        args: launchArgs,
+        installDir,
+        env: process.env,
+        home: os.homedir(),
+        exists: fs.existsSync,
+      });
+      if (plan.mkdir) { try { fs.mkdirSync(plan.mkdir, { recursive: true }); } catch (_) {} }
+      const { cmd, argv, env } = plan;
+      const gameDir = fs.existsSync(plan.cwd) ? plan.cwd : path.dirname(pathToLaunch);
 
       const child = spawn(cmd, argv, { cwd: gameDir, detached: true, stdio: 'ignore', env });
       // Track only once the child really exists: a failed spawn must not
@@ -377,6 +410,44 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
     startTracking(sid, exePath, installDir, steamAppId);
     afterLaunch();
   }
+}
+
+// Linux: is a program registered for this link scheme? xdg-mime answers
+// with a .desktop name, or nothing. If xdg-mime itself is missing, let
+// xdg-open try.
+function hasSchemeHandler(scheme) {
+  if (!scheme) return false;
+  try {
+    const out = require('child_process').execFileSync('xdg-mime', ['query', 'default', `x-scheme-handler/${scheme}`], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return !!out.trim();
+  } catch (err) {
+    return err && err.code === 'ENOENT';
+  }
+}
+
+// Linux: run a short-lived opener (xdg-open, gio launch, gtk-launch). It hands
+// the game to its launcher and exits; a non-zero exit means nothing opened.
+function spawnLinuxHelper(plan, { onStarted, onFailed, noHandler }) {
+  const { spawn } = require('child_process');
+  let child;
+  try {
+    child = spawn(plan.cmd, plan.argv, { detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  } catch (err) { onFailed(err.message); return; }
+  let errText = '';
+  let done = false;
+  const finish = (fn) => { if (!done) { done = true; fn(); } };
+  // the end of what it printed says why (Lutris logs a lot before its error)
+  child.stderr.on('data', (d) => { errText = (errText + String(d)).slice(-1500); });
+  child.once('error', (err) => finish(() => onFailed(err.code === 'ENOENT' ? `${plan.cmd} is not installed.` : err.message)));
+  child.once('exit', (code) => finish(() => {
+    if (code === 0) onStarted();
+    // xdg-open: 3 = no handler found, 4 = the handler failed
+    else if (code === 3 && noHandler) onFailed(noHandler);
+    else onFailed(errText.trim().split('\n').slice(-4).join('\n') || `${plan.cmd} exited with code ${code}.`);
+  }));
+  // a helper that waits on the game (some gio versions) still counts as started
+  setTimeout(() => finish(onStarted), 8000).unref();
+  child.unref();
 }
 
 // Windows: .exe/.com spawn directly; .bat/.cmd through cmd.exe; anything else
@@ -848,6 +919,7 @@ function createWindow() {
     globalHotkeysSupported: !platform.isWayland(),
     captureHotkeyOk,
     protonPath: process.platform === 'linux' ? platform.findProton() : '',
+    protons: process.platform === 'linux' ? platform.findProtons() : [],
   }));
   ipcMain.handle('capture:update-hotkeys', () => registerCaptureShortcuts(loadConfig()));
   ipcMain.on('capture:open-folder', () => {
@@ -1142,6 +1214,14 @@ function createWindow() {
         dir = up;
       }
     } catch (_) { defaultPath = undefined; }
+    if (kind === 'prefix') {
+      const r = await dialog.showOpenDialog(win, { ...(defaultPath ? { defaultPath } : {}), properties: ['openDirectory', 'showHiddenFiles'], title: 'Choose the Wine prefix (the folder with drive_c in it)' });
+      return r.canceled ? null : r.filePaths[0];
+    }
+    if (kind === 'proton') {
+      const r = await dialog.showOpenDialog(win, { ...(defaultPath ? { defaultPath } : {}), properties: ['openFile', 'showHiddenFiles'], title: 'Choose the “proton” file inside a Proton build' });
+      return r.canceled ? null : r.filePaths[0];
+    }
     const result = await dialog.showOpenDialog(win, {
       ...(defaultPath ? { defaultPath } : {}),
       properties: ['openFile'],

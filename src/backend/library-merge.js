@@ -14,8 +14,9 @@
  */
 const crypto = require('crypto');
 
-// Never leave this PC.
-const LOCAL_FIELDS = new Set(['exePath', 'installDir', 'launchTarget', 'launcherPath', 'trackExe', 'trackMode', 'perfLog', 'saveDir']);
+// Never leave this PC. How a game is run (runner, Proton, prefix, arguments)
+// belongs to this PC's OS and folders.
+const LOCAL_FIELDS = new Set(['exePath', 'installDir', 'launchTarget', 'launcherPath', 'trackExe', 'trackMode', 'perfLog', 'saveDir', 'runner', 'protonPath', 'winePrefix', 'launchArgs']);
 const ART_FIELDS = ['coverUrl', 'heroUrl', 'logoUrl', 'iconUrl'];
 const TOMBSTONE_TTL = 180 * 24 * 60 * 60 * 1000;
 

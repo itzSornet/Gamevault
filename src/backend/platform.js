@@ -496,9 +496,11 @@ function parseMounts(text) {
   return out;
 }
 
+// Mount points and the paths checked against them are Linux paths: compare
+// them as such, so the same answer comes out when tests run on Windows.
 function isUnder(child, parent) {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+  const rel = path.posix.relative(parent, child);
+  return rel === '' || (!!rel && !rel.startsWith('..') && !path.posix.isAbsolute(rel));
 }
 
 // Directories worth walking for games. Deliberately excludes "/": the root
@@ -542,7 +544,7 @@ function isNoExecMount(filePath, mountsText) {
 // ---------------------------------------------------------------------------
 
 // requested: 'auto' | 'native' | 'wine' | 'proton' | 'steam'
-// ctx: { kind, hasWine, hasProton, platform }
+// ctx: { kind, hasWine, hasProton, hasWinePrefix, platform }
 function pickRunner(requested, ctx) {
   const req = requested || 'auto';
   const kind = (ctx && ctx.kind) || 'unknown';
@@ -551,6 +553,8 @@ function pickRunner(requested, ctx) {
   // Windows runs its own binaries directly; never route them through Wine.
   if (os === 'win32') return 'native';
   if (kind === 'pe') {
+    // a game set up in its own Wine prefix (Bottles, Lutris, ~/.wine) runs in it
+    if (ctx && ctx.hasWinePrefix && ctx.hasWine) return 'wine';
     if (ctx && ctx.hasProton) return 'proton';
     if (ctx && ctx.hasWine) return 'wine';
     return 'unavailable';
@@ -608,46 +612,96 @@ function matchesGameProcess(proc, names) {
 // Proton discovery (Linux)
 // ---------------------------------------------------------------------------
 
-// Looks for a Proton build in the usual Steam locations and
-// compatibilitytools.d (GE-Proton). Returns the path to the `proton` script,
-// or '' when nothing is installed. `fsLike` lets tests inject a fake fs.
-function findProton(home, fsLike) {
+// Steam client folders for every Linux install: native (and its usual
+// symlinks), Flatpak and Snap. Not all exist; callers check.
+function steamClientCandidates(homeDir) {
+  const j = path.posix.join;
+  const flat = j(homeDir, '.var', 'app', 'com.valvesoftware.Steam');
+  return [
+    j(homeDir, '.steam', 'steam'),
+    j(homeDir, '.local', 'share', 'Steam'),
+    j(homeDir, '.steam', 'root'),
+    j(flat, '.local', 'share', 'Steam'),
+    j(flat, 'data', 'Steam'),
+    j(flat, '.steam', 'steam'),
+    j(homeDir, 'snap', 'steam', 'common', '.local', 'share', 'Steam'),
+  ];
+}
+
+// libraryfolders.vdf -> every library "path" in it.
+function parseLibraryFolders(text) {
+  const out = [];
+  const re = /"path"\s+"((?:[^"\\]|\\.)*)"/gi;
+  let m;
+  while ((m = re.exec(String(text || '')))) out.push(m[1].replace(/\\\\/g, '\\'));
+  return out;
+}
+
+// Proton builds Steam's own packages and distros install outside any library.
+const SYSTEM_COMPAT_DIRS = [
+  '/usr/share/steam/compatibilitytools.d',
+  '/usr/local/share/steam/compatibilitytools.d',
+];
+
+// Every Proton build that is installed, best first: Valve's Experimental,
+// then compatibilitytools.d builds (GE, UMU, CachyOS…), then the numbered
+// Valve releases. Libraries listed in libraryfolders.vdf (a second drive
+// like /mnt/steam/SteamLibrary) are searched too. `fsLike` lets tests use
+// a fake fs; `opts.systemDirs` replaces SYSTEM_COMPAT_DIRS.
+function findProtons(home, fsLike, opts) {
+  const f = fsLike || fs;
+  const j = path.posix.join;
+  const homeDir = home || process.env.HOME || '';
+  if (!homeDir) return [];
+  const real = (p) => { try { return f.realpathSync ? f.realpathSync(p) : p; } catch (_) { return p; } };
+  const list = (dir) => { try { return f.readdirSync(dir); } catch (_) { return []; } };
+  const read = (file) => { try { return f.readFileSync(file, 'utf8'); } catch (_) { return ''; } };
+  const exists = (p) => { try { return f.existsSync(p); } catch (_) { return false; } };
+
+  const libraries = [];
+  const toolDirs = [];
+  const seen = new Set();
+  const addOnce = (bucket, p) => { const key = real(p); if (seen.has(key)) return; seen.add(key); bucket.push(p); };
+  for (const root of steamClientCandidates(homeDir)) {
+    if (!exists(root)) continue;
+    addOnce(libraries, root);
+    addOnce(toolDirs, j(root, 'compatibilitytools.d'));
+    for (const vdf of [j(root, 'steamapps', 'libraryfolders.vdf'), j(root, 'config', 'libraryfolders.vdf')]) {
+      for (const lib of parseLibraryFolders(read(vdf))) addOnce(libraries, lib);
+    }
+  }
+  for (const dir of (opts && opts.systemDirs) || SYSTEM_COMPAT_DIRS) addOnce(toolDirs, dir);
+
+  const found = [];
+  for (const lib of libraries) {
+    const common = j(lib, 'steamapps', 'common');
+    for (const name of list(common)) if (/^Proton/i.test(name)) found.push({ file: j(common, name, 'proton'), weight: /experimental/i.test(name) ? 0 : 2 });
+  }
+  for (const dir of toolDirs) {
+    for (const name of list(dir)) found.push({ file: j(dir, name, 'proton'), weight: 1 });
+  }
+  // newest first inside a group: "GE-Proton10-9" before "GE-Proton9-27"
+  found.sort((a, b) => a.weight - b.weight || b.file.localeCompare(a.file, undefined, { numeric: true }));
+  return found.map((x) => x.file).filter(exists);
+}
+
+// The best installed Proton build, or '' when there is none.
+function findProton(home, fsLike, opts) {
+  return findProtons(home, fsLike, opts)[0] || '';
+}
+
+// The Steam client folder Proton should be told about: the first install
+// that has Steam's own files in it.
+function findSteamClientRoot(home, fsLike) {
   const f = fsLike || fs;
   const homeDir = home || process.env.HOME || '';
   if (!homeDir) return '';
-  const steamRoots = [
-    path.join(homeDir, '.steam', 'steam'),
-    path.join(homeDir, '.local', 'share', 'Steam'),
-    path.join(homeDir, '.steam', 'root'),
-  ];
-
-  const candidates = [];
-  for (const root of steamRoots) {
-    const common = path.join(root, 'steamapps', 'common');
+  for (const root of steamClientCandidates(homeDir)) {
     try {
-      for (const name of f.readdirSync(common)) {
-        if (!/^Proton/i.test(name)) continue;
-        candidates.push(path.join(common, name, 'proton'));
+      if (f.existsSync(path.posix.join(root, 'steam.sh')) || f.existsSync(path.posix.join(root, 'ubuntu12_32'))) {
+        return f.realpathSync ? f.realpathSync(root) : root;
       }
-    } catch (_) { /* no such library */ }
-
-    const tools = path.join(root, 'compatibilitytools.d');
-    try {
-      for (const name of f.readdirSync(tools)) {
-        candidates.push(path.join(tools, name, 'proton'));
-      }
-    } catch (_) { /* no compatibility tools */ }
-  }
-
-  // Prefer a named build over "Proton - Experimental"? Keep it deterministic:
-  // Experimental first (it is the safest default), then GE builds.
-  candidates.sort((a, b) => {
-    const weight = (p) => (/experimental/i.test(p) ? 0 : /^.*compatibilitytools/.test(p) ? 1 : 2);
-    return weight(a) - weight(b) || a.localeCompare(b);
-  });
-
-  for (const cand of candidates) {
-    try { if (f.existsSync(cand)) return cand; } catch (_) {}
+    } catch (_) {}
   }
   return '';
 }
@@ -706,6 +760,10 @@ module.exports = {
   isNoExecMount,
   isUnder,
   pickRunner,
+  findProtons,
+  findSteamClientRoot,
+  parseLibraryFolders,
+  steamClientCandidates,
   matchesGameProcess,
   readLinuxProcesses,
   runHelper,

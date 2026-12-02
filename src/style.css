@@ -3253,6 +3253,7 @@ html:is([data-ui-motion='reduced'], [data-ui-motion='off']) #grid .card:hover .c
 .modal-card .adv-launch > summary:hover { color: var(--text); }
 .modal-card .adv-launch[open] > summary { margin-bottom: 4px; }
 .modal-card .adv-launch .select { width: 100%; height: 36px; }
+.modal-card .ge-linux-run, .modal-card .ge-linux-run > div:not([hidden]) { display: flex; flex-direction: column; gap: 7px; }
 .modal-card .detect-list {
   display: flex;
   flex-direction: column;
