@@ -1,11 +1,15 @@
 /* Where does a game keep its saves? Asks PCGamingWiki (the source the Ludusavi
  * manifest is built from) for the game's "Save game data location" entries,
- * turns the {{p|...}} path templates into real Windows paths, and returns the
- * folders that exist on this PC. No Electron imports.
+ * turns the {{p|...}} path templates into real paths, and returns the folders
+ * that exist on this PC. On Windows: the Windows entries. On Linux: the Linux
+ * entries for native games, and the Windows entries inside the game's Proton
+ * prefix (compatdata/<appid>/pfx/drive_c/users/steamuser) for Windows games.
+ * No Electron imports.
  */
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { linuxSteamRoots, steamLibraries, protonPrefixes, prefixUser } = require('./save-steam.js');
 
 const API = 'https://www.pcgamingwiki.com/w/api.php';
 const UA = 'GameVault/2.0 (save backups; https://github.com/itzSornet/Gamevault)';
@@ -42,10 +46,11 @@ function splitTop(s) {
   return parts;
 }
 
-/** The raw Windows save paths from a page's wikitext. */
-function parseSavePaths(wikitext) {
+/** The raw save paths for one platform (Windows, Linux, Steam…) from a page's wikitext. */
+function parseSavePaths(wikitext, platform = 'Windows') {
   const out = [];
-  const re = /\{\{\s*Game data\/saves\s*\|\s*Windows\s*\|/gi;
+  const name = String(platform).replace(/[^A-Za-z0-9 ]/g, '');
+  const re = new RegExp(`\\{\\{\\s*Game data\\/saves\\s*\\|\\s*${name}\\s*\\|`, 'gi');
   let m;
   while ((m = re.exec(wikitext))) {
     // read to the matching }} of this template
@@ -87,6 +92,48 @@ function tokenMap({ installDir, home, documents, steamDir, ubisoftDir }) {
   };
 }
 
+const existing = (...c) => c.find((p) => { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } });
+
+/** Windows templates inside a Proton prefix. With no prefix, only {{p|game}} and {{p|steam}} are known. */
+function protonTokens({ pfx, installDir, steamDir }) {
+  const user = pfx ? prefixUser(pfx) : null;
+  const c = pfx ? path.join(pfx, 'drive_c') : null;
+  const at = (...s) => (user ? path.join(user, ...s) : null);
+  const ubi = c && path.join(c, 'Program Files (x86)', 'Ubisoft', 'Ubisoft Game Launcher');
+  return {
+    game: installDir || null,
+    steam: steamDir || null, // Steam Cloud's userdata is Linux Steam's own
+    uplay: ubi,
+    ubisoftconnect: ubi,
+    uid: '*',
+    steamid: '*',
+    username: user ? path.basename(user) : null,
+    userprofile: user,
+    // older prefixes name it "My Documents"
+    'userprofile\\documents': user ? existing(at('Documents'), at('My Documents')) || at('Documents') : null,
+    'userprofile\\appdata\\locallow': at('AppData', 'LocalLow'),
+    appdata: at('AppData', 'Roaming'),
+    localappdata: at('AppData', 'Local'),
+    programdata: c && path.join(c, 'ProgramData'),
+    public: c && path.join(c, 'users', 'Public'),
+    windir: c && path.join(c, 'windows'),
+  };
+}
+
+/** Linux templates for native games. */
+function linuxTokens({ home, installDir, steamDir, env = process.env }) {
+  return {
+    game: installDir || null,
+    steam: steamDir || (home ? path.join(home, '.local', 'share', 'Steam') : null),
+    uid: '*',
+    steamid: '*',
+    username: os.userInfo().username,
+    linuxhome: home,
+    xdgdatahome: env.XDG_DATA_HOME || path.join(home, '.local', 'share'),
+    xdgconfighome: env.XDG_CONFIG_HOME || path.join(home, '.config'),
+  };
+}
+
 /** Replace {{p|...}} with real folders. Returns null for registry/unknown paths. */
 function expand(raw, tokens) {
   let unknown = false;
@@ -98,6 +145,11 @@ function expand(raw, tokens) {
     return v;
   });
   if (unknown || /\{\{|\}\}/.test(s)) return null;
+  if (s.trim().startsWith('/')) {
+    // a Linux folder (native game, or a Proton prefix): the wiki's backslashes become slashes
+    const posix = s.trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+    return posix || null;
+  }
   const clean = s.replace(/\//g, '\\').replace(/\\+$/, '').trim();
   return /^[a-z]:\\/i.test(clean) ? clean : null;
 }
@@ -107,10 +159,13 @@ function globRe(seg) {
   return new RegExp('^' + seg.replace(/<[^>]*>/g, '*').replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
 }
 
+const exists = (p) => { try { fs.accessSync(p); return true; } catch (_) { return false; } };
+
 /** Expand "*" segments against the disk; returns existing folders. */
 function resolveOnDisk(p) {
-  const segs = p.split('\\');
-  let paths = [segs[0] + '\\'];
+  const posix = p.startsWith('/');
+  const segs = posix ? p.split('/') : p.split('\\');
+  let paths = [posix ? '/' : segs[0] + '\\'];
   for (let i = 1; i < segs.length; i++) {
     const seg = segs[i];
     if (!seg) continue;
@@ -121,12 +176,18 @@ function resolveOnDisk(p) {
         try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch (_) { continue; }
         const re = globRe(seg);
         for (const e of entries) if (re.test(e.name)) next.push(path.join(base, e.name));
+      } else if (posix && !exists(path.join(base, seg))) {
+        // Linux folders are case-sensitive and the wiki's spelling may not match
+        let entries = [];
+        try { entries = fs.readdirSync(base); } catch (_) { continue; }
+        const low = seg.toLowerCase();
+        for (const n of entries) if (n.toLowerCase() === low) next.push(path.join(base, n));
       } else {
         next.push(path.join(base, seg));
       }
       if (next.length > 50) break;
     }
-    paths = next.filter((x) => fs.existsSync(x));
+    paths = next.filter(exists);
     if (!paths.length) return [];
   }
   // a file pattern at the end means its folder
@@ -155,6 +216,32 @@ function folderStats(dir, limit = 4000) {
 }
 
 /**
+ * Which raw paths to read, and what fills their templates, on this platform.
+ * @returns {{raws: string[], tokens: object}[]}
+ */
+function pathSets(text, game, opts = {}) {
+  const plat = opts.platform || process.platform;
+  const home = opts.home || os.homedir();
+  const windows = parseSavePaths(text, 'Windows');
+  const steamCloud = parseSavePaths(text, 'Steam');
+  if (plat !== 'linux') {
+    const tokens = tokenMap({ installDir: game.installDir, home, documents: opts.documents, steamDir: opts.steamDir, ubisoftDir: opts.ubisoftDir });
+    return [{ raws: [...windows, ...steamCloud], tokens }];
+  }
+  const native = linuxTokens({ home, installDir: game.installDir, steamDir: opts.steamDir, env: opts.env || process.env });
+  const sets = [{ raws: [...parseSavePaths(text, 'Linux'), ...steamCloud], tokens: native }];
+  // a Windows game under Proton: its prefix, in whichever library holds it
+  const libs = opts.libraries || steamLibraries(opts.steamDirs || linuxSteamRoots(home));
+  const prefixes = opts.prefixes || protonPrefixes([game.steamAppId, game.id], libs);
+  if (!prefixes.length) prefixes.push(null); // not run yet: saves in the install folder still count
+  for (const pfx of prefixes) sets.push({ raws: windows, tokens: protonTokens({ pfx, installDir: game.installDir, steamDir: opts.steamDir }) });
+  return sets;
+}
+
+/**
+ * @param {{name?, steamAppId?, id?, installDir?}} game
+ * @param {object} [opts]  platform, home, documents, steamDir, ubisoftDir (Windows);
+ *                         steamDirs, libraries, prefixes, env (Linux); fetch
  * @returns {Promise<{page: string|null, candidates: {path, files, bytes, newest}[]}>}
  */
 async function findSaveFolders(game, opts = {}) {
@@ -163,23 +250,29 @@ async function findSaveFolders(game, opts = {}) {
   if (!page) return { page: null, candidates: [] };
   const j = await wiki({ action: 'parse', page, prop: 'wikitext', redirects: '1' }, doFetch);
   const text = j && j.parse && j.parse.wikitext;
-  const raws = typeof text === 'string' ? parseSavePaths(text) : [];
-  const tokens = tokenMap({ installDir: game.installDir, home: opts.home || os.homedir(), documents: opts.documents, steamDir: opts.steamDir, ubisoftDir: opts.ubisoftDir });
+  return { page, candidates: typeof text === 'string' ? candidatesFor(text, game, opts) : [] };
+}
+
+/** The existing save folders a page's entries point to, newest first. */
+function candidatesFor(text, game, opts = {}) {
+  const caseless = (opts.platform || process.platform) === 'win32';
   const seen = new Set();
   const candidates = [];
-  for (const raw of raws) {
-    const p = expand(raw, tokens);
-    if (!p) continue;
-    for (const dir of resolveOnDisk(p)) {
-      const key = dir.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const st = folderStats(dir);
-      if (st.files) candidates.push({ path: dir, ...st });
+  for (const { raws, tokens } of pathSets(text, game, opts)) {
+    for (const raw of raws) {
+      const p = expand(raw, tokens);
+      if (!p) continue;
+      for (const dir of resolveOnDisk(p)) {
+        const key = caseless ? dir.toLowerCase() : dir;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const st = folderStats(dir);
+        if (st.files) candidates.push({ path: dir, ...st });
+      }
     }
   }
   candidates.sort((a, b) => b.newest - a.newest);
-  return { page, candidates };
+  return candidates;
 }
 
-module.exports = { findSaveFolders, parseSavePaths, expand, tokenMap, folderStats };
+module.exports = { findSaveFolders, candidatesFor, parseSavePaths, expand, tokenMap, protonTokens, linuxTokens, resolveOnDisk, folderStats };

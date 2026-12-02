@@ -1412,14 +1412,32 @@ function createWindow() {
       const m = reg.match(/InstallDir\s+REG_SZ\s+(.+)/i);
       if (m && fs.existsSync(m[1].trim())) ubisoftDir = path.normalize(m[1].trim());
     }
-    launcherDirs = { steamDir, ubisoftDir };
+    // Linux: native and Flatpak Steam, and every library they list (a game's
+    // Proton prefix sits in steamapps/compatdata of one of them)
+    let steamDirs = steamDir ? [steamDir] : [];
+    let libraries = [];
+    if (process.platform === 'linux') {
+      const ss = require('./src/backend/save-steam.js');
+      steamDirs = ss.dedupe([...steamDirs, ...ss.linuxSteamRoots(app.getPath('home'))]);
+      try { libraries = require('./src/backend/scanner.js').getSteamLibraries(); } catch (_) {}
+      libraries = ss.dedupe([...libraries, ...ss.steamLibraries(steamDirs)]);
+    }
+    launcherDirs = { steamDir, ubisoftDir, steamDirs, libraries };
     return launcherDirs;
+  }
+  // Linux: the Windows profile in a game's Proton prefix (Steam's, or the one
+  // GameVault launches a non-Steam game in), where Windows saves land
+  function protonHome(steamAppId, gameId) {
+    if (process.platform !== 'linux') return null;
+    const ss = require('./src/backend/save-steam.js');
+    const [pfx] = ss.protonPrefixes([steamAppId, gameId], saveLauncherDirs().libraries);
+    return pfx ? ss.prefixUser(pfx) : null;
   }
   ipcMain.handle('saves:find', (_, g) => accountReply(() => {
     let installDir = g && g.installDir;
     // a Steam game added by hand may have no folder: ask Steam where it is
     if ((!installDir || !fs.existsSync(installDir)) && g && g.steamAppId) installDir = resolveSteamInstallDir(g.steamAppId) || installDir;
-    return findSaveFolders({ name: g && g.name, steamAppId: g && g.steamAppId, installDir }, { documents: app.getPath('documents'), ...saveLauncherDirs() });
+    return findSaveFolders({ name: g && g.name, steamAppId: g && g.steamAppId, id: g && g.id, installDir }, { documents: app.getPath('documents'), home: app.getPath('home'), ...saveLauncherDirs() });
   }));
   ipcMain.handle('saves:pick', async (_, current) => {
     const r = await dialog.showOpenDialog(win, { title: 'Choose the game’s save folder', defaultPath: current || app.getPath('documents'), properties: ['openDirectory'] });
@@ -1429,8 +1447,9 @@ function createWindow() {
   // them (save-roots.js): both need this PC's Steam accounts and profile folder
   const saveWhere = (p) => {
     const q = p && typeof p === 'object' ? p : {};
-    const out = { ...q, accounts: steamAccounts(saveLauncherDirs().steamDir), home: app.getPath('home') };
+    const out = { ...q, accounts: steamAccounts(saveLauncherDirs().steamDirs), home: app.getPath('home') };
     if ((!out.installDir || !fs.existsSync(out.installDir)) && q.steamAppId) out.installDir = resolveSteamInstallDir(q.steamAppId) || out.installDir || null;
+    out.prefixHome = protonHome(q.steamAppId, q.gameId);
     return out;
   };
   ipcMain.handle('saves:backup', (_, p) => accountReply(() => cloud().backupSaves(saveWhere(p))));

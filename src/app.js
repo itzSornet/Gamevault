@@ -7830,7 +7830,7 @@
     }
     if (act === 'find') {
       ui.finding = true; paintSavesCard(g);
-      const res = await api.savesFind({ name: g.name, steamAppId: g.steamAppId, installDir: g.installDir });
+      const res = await api.savesFind({ id: String(g.id), name: g.name, steamAppId: g.steamAppId, installDir: g.installDir });
       ui.finding = false;
       ui.found = res && res.ok ? res.data.candidates : [];
       if (!(res && res.ok)) toast(`Couldn’t look it up: ${(res && res.error && res.error.message) || 'PCGamingWiki is unreachable'}`, 'error');

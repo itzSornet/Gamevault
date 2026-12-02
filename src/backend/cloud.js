@@ -110,7 +110,7 @@ function unpack(buf) {
 function writeRestore(files, p, { safetyDir, now, pruneSafety }) {
   const where = resolveRestoreTarget({
     chosen: p.saveDir || null, source: files.source, exact: !!p.exact, accounts: p.accounts || [],
-    topNames: [...new Set(files.map((f) => String(f.p).split('/')[0]))], installDir: p.installDir || null, home: p.home || null,
+    topNames: [...new Set(files.map((f) => String(f.p).split('/')[0]))], installDir: p.installDir || null, home: p.home || null, prefixHome: p.prefixHome || null,
   });
   const source = files.source ? files.source.dir : null;
   if (!where.target) return { ...where, source };
