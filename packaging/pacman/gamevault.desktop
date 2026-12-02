@@ -3,7 +3,7 @@ Type=Application
 Name=GameVault
 GenericName=Game Library & Tracker
 Comment=Modern personal game library manager, playtime tracker, and launcher
-Exec=gamevault %U
+Exec=gamevault --ozone-platform-hint=auto %U
 Icon=gamevault
 Terminal=false
 StartupNotify=true

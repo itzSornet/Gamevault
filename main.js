@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const platform = require('./src/backend/platform.js');
 const launchPlan = require('./src/backend/launch-plan.js');
 const os = require('os');
+const linuxRuntime = require('./src/backend/linux-runtime.js');
 
 const { DATA_PATH, loadGames, saveGames, lastLoadIssue, cacheImage, cacheGameImages, normalizeLegacyFileUrl, loadConfig, saveConfig, mergeConfig, publicConfig } = require('./src/backend/data.js');
 const { resolveSteamInstallDir, findMainExe } = require('./src/backend/scanner.js');
@@ -157,6 +158,9 @@ if (!hasSingleInstanceLock) app.quit();
 // Wayland has no X11-style screen grab; Electron needs the PipeWire path.
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
+  // Sign-in tokens go in the desktop keyring on Hyprland, Sway and the like too
+  const store = linuxRuntime.passwordStoreSwitch(process.env, process.argv);
+  if (store) app.commandLine.appendSwitch('password-store', store);
 }
 
 app.on('second-instance', (_event, argv) => {
@@ -199,7 +203,7 @@ function setLinuxAutostart(enable) {
   try {
     if (enable) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const entry = platform.autostartDesktopEntry(app.getPath('exe'), ['--hidden']);
+      const entry = platform.autostartDesktopEntry(linuxRuntime.selfCommand(process.env, app.getPath('exe')), [...linuxRuntime.LAUNCH_ARGS, '--hidden']);
       fs.writeFileSync(file, entry, 'utf-8');
     } else if (fs.existsSync(file)) {
       fs.unlinkSync(file);
@@ -1959,6 +1963,9 @@ app.whenReady().then(() => {
   }
   cleanOwnCachesWhenTight();
   if (!hasSingleInstanceLock) return;
+  // An autostart entry from an older version (or an AppImage that has moved)
+  // may point at a path that's gone: rewrite it for this copy.
+  if (process.platform === 'linux' && app.isPackaged && fs.existsSync(autostartFilePath())) setLinuxAutostart(true);
   createWindow();
   // a tray failure must not stop the rest of start-up (hotkeys, image cache)
   try { createTray(); } catch (err) { console.warn('tray:', err && err.message); }
