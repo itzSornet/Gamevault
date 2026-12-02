@@ -31,11 +31,17 @@
 
 ## Install
 
-Download **GameVault Setup** from the [latest release](https://github.com/itzSornet/Gamevault/releases/latest) and run it. GameVault updates itself after that.
+**Windows 10 and 11:** download **GameVault Setup** from the [latest release](https://github.com/itzSornet/Gamevault/releases/latest) and run it. GameVault updates itself after that.
+
+**Arch, CachyOS, EndeavourOS, Manjaro:** add the GameVault pacman repository and install. Updates come with `sudo pacman -Syu`.
+
+```bash
+curl -fsSL https://itzsornet.github.io/Gamevault/install.sh | sudo bash
+```
+
+**Any other Linux:** download **GameVault-&lt;version&gt;.AppImage** from the [latest release](https://github.com/itzSornet/Gamevault/releases/latest), make it executable and run it. The AppImage updates itself.
 
 Coming from GameVault 1.x? Install over it: your games, playtime, ratings and settings carry over.
-
-Windows 10 and 11. A Linux build will come back in a later update.
 
 ## Build from source
 
@@ -48,6 +54,7 @@ npm install
 npm start          # run the app
 npm test           # run the tests
 npm run build      # build the Windows installer into dist/
+npm run build:linux  # build the AppImage into dist/ (pacman: see packaging/README.md)
 ```
 
 `cloud/` holds the server side of the optional account (Supabase); see [cloud/SETUP.md](cloud/SETUP.md).

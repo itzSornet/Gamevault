@@ -22,8 +22,10 @@
     "start": "electron .",
     "build": "electron-builder --win --x64",
     "build:portable": "electron-builder --win portable",
+    "build:linux": "electron-builder --linux AppImage --x64",
     "test": "node --test \"tests/**/*.test.js\"",
-    "release:win": "electron-builder --win --x64 --publish always"
+    "release:win": "electron-builder --win --x64 --publish always",
+    "release:linux": "electron-builder --linux AppImage --x64 --publish always"
   },
   "build": {
     "appId": "com.gamevault.app",
@@ -55,6 +57,25 @@
         }
       ],
       "icon": "src/icon.ico"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "gamevault",
+      "executableArgs": [
+        "--ozone-platform-hint=auto"
+      ],
+      "icon": "src/icon.png",
+      "category": "Game",
+      "maintainer": "itzSornet <itzsornet@users.noreply.github.com>",
+      "synopsis": "Modern personal game library manager and playtime tracker",
+      "description": "GameVault is a modern personal game library manager, playtime tracker, and launcher."
     },
     "nsis": {
       "oneClick": false,

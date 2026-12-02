@@ -1,7 +1,11 @@
-# GameVault release: pushing a tag like v2.0.0 builds the Windows installer and
-# uploads it, with latest.yml (the update feed), to a draft GitHub release.
-# Nothing reaches users until the draft is published by hand.
-# Linux builds are paused for 2.0 (packaging/ on main has the pacman recipe).
+# GameVault release: pushing a tag like v2.1.0 builds every package and uploads
+# it to one draft GitHub release:
+#   Windows  the Setup .exe (+ blockmap), latest.yml                    update feed for Windows
+#   Linux    GameVault-<ver>.AppImage, latest-linux.yml               update feed for AppImages
+#            gamevault-<ver>-1-x86_64.pkg.tar.zst, PKGBUILD           pacman package and its recipe
+# Nothing reaches users until the draft is published by hand. The pacman
+# repository on gh-pages and the AUR are updated after that, by hand
+# (packaging/README.md).
 name: Build & Release GameVault
 
 on:
@@ -13,8 +17,37 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Build & Publish Release (Windows)
+  # One draft for every job to upload into. Without it the Windows and Linux
+  # builds, which run at the same time, could each create their own draft.
+  draft:
+    name: Create draft release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Check the tag matches package.json
+        run: |
+          want="v$(node -p "require('./package.json').version")"
+          if [ "$want" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME but package.json says $want"; exit 1
+          fi
+      - name: Create the draft (once)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          existing=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 50 --json tagName,isDraft \
+            --jq ".[] | select(.tagName == \"$GITHUB_REF_NAME\") | .isDraft")
+          if [ "$existing" = "false" ]; then
+            echo "::error::$GITHUB_REF_NAME is already published; not touching it"; exit 1
+          elif [ -z "$existing" ]; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
+              --verify-tag --title "GameVault ${GITHUB_REF_NAME#v}" --notes ""
+          fi
+
+  windows:
+    name: Windows
+    needs: draft
     runs-on: windows-latest
     steps:
       - name: Checkout Repository
@@ -32,7 +65,75 @@ jobs:
       - name: Run Tests
         run: npm test
 
-      - name: Build and Publish (Windows)
+      - name: Build and upload (Windows)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run release:win
+
+  linux:
+    name: Linux AppImage
+    needs: draft
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      # The test suite runs on Windows above; a few tests still assume
+      # Windows paths, so they are not run here yet.
+
+      - name: Build and upload (AppImage + latest-linux.yml)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npm run release:linux
+
+      - name: Keep the AppImage for the pacman job
+        uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: dist/GameVault-*.AppImage
+          retention-days: 3
+          compression-level: 0
+
+  pacman:
+    name: Linux pacman package
+    needs: linux
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed git github-cli
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Get the AppImage
+        uses: actions/download-artifact@v4
+        with:
+          name: appimage
+          path: appimage
+
+      - name: Build the package
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          useradd -m builder
+          cp -r packaging "appimage/GameVault-$ver.AppImage" /home/builder/
+          chown -R builder: /home/builder
+          runuser -u builder -- bash -c "cd ~ && packaging/pacman/build-pacman.sh '$ver' 'GameVault-$ver.AppImage' out"
+          mkdir -p out && cp /home/builder/out/* out/
+
+      - name: Upload to the draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+            "out/gamevault-$ver-1-x86_64.pkg.tar.zst" out/PKGBUILD
