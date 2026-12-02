@@ -19,6 +19,7 @@ const has = (target) => { try { return fs.existsSync(target); } catch (_) { retu
 // ---------------------------------------------------------------------------
 
 const launchers = require('./sources/launchers.js');
+const launchPlan = require('./launch-plan.js');
 
 // Lutris installs: native, a custom XDG folder, Flatpak. Each has its own
 // database and per-game yml folders.
@@ -183,6 +184,7 @@ function scanLutris() {
           hours: Number(row.playtime) || 0,
           runner: row.runner || '',
           args: yml.args || '',
+          winePrefix: yml.prefix || '',
           // Lutris knows the runner, prefix and environment: let it start the game
           launchTarget: row.id != null ? `lutris:rungameid/${row.id}` : '',
         });
@@ -247,7 +249,15 @@ function scanSteam() {
   }));
 }
 
+// Every candidate leaves with the launch fields a game keeps (launchTarget,
+// launchArgs, runner, winePrefix), whatever its source called them.
 async function scanSource(id, arg) {
+  const found = await scanSourceRaw(id, arg);
+  if (!Array.isArray(found)) return found;
+  return found.map((c) => ({ ...c, ...launchPlan.launchFieldsFromCandidate(c) }));
+}
+
+async function scanSourceRaw(id, arg) {
   try {
     if (id === 'steam') return scanSteam();
     if (id === 'hydra') {

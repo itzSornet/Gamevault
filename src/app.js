@@ -59,6 +59,32 @@
 
   const ESC_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ESC_MAP[c]);
+  // Linux-only launch settings (runner, Proton, Wine prefix) in Edit
+  const IS_LINUX_UI = /Linux/i.test(navigator.userAgent) && !/Android/i.test(navigator.userAgent);
+  // ['-a', 'two words'] <-> '-a "two words"'
+  const joinLaunchArgs = (list) => (Array.isArray(list) ? list : [])
+    .map((a) => (/[\s"'\\]/.test(String(a)) || a === '' ? `"${String(a).replace(/(["\\])/g, '\\$1')}"` : String(a))).join(' ');
+  function splitLaunchArgs(line) {
+    const out = [];
+    let cur = '';
+    let quote = '';
+    let started = false;
+    const src = String(line || '');
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (quote) {
+        if (ch === quote) quote = '';
+        else if (ch === '\\' && quote === '"' && i + 1 < src.length) cur += src[++i];
+        else cur += ch;
+      } else if (ch === '"' || ch === "'") { quote = ch; started = true; continue; }
+      else if (/\s/.test(ch)) { if (started) { out.push(cur); cur = ''; started = false; } continue; }
+      else if (ch === '\\' && i + 1 < src.length) cur += src[++i];
+      else cur += ch;
+      started = true;
+    }
+    if (started) out.push(cur);
+    return out;
+  }
   // Names compared for "same game": letters and digits of any script, case
   // and width folded ('ゼルダの伝説' stays itself, not '')
   // letters and digits of any script; a name made only of symbols or emoji
@@ -5372,13 +5398,41 @@
           </div>
         </section>
 
-        <details class="field adv-launch" ${g.launchTarget || g.trackExe || (g.trackMode && g.trackMode !== 'auto') ? 'open' : ''}>
+        <details class="field adv-launch" ${g.launchTarget || g.trackExe || (g.trackMode && g.trackMode !== 'auto') || (IS_LINUX_UI && ((g.runner && g.runner !== 'auto') || g.protonPath || g.winePrefix || (Array.isArray(g.launchArgs) && g.launchArgs.length))) ? 'open' : ''}>
           <summary>Launch &amp; tracking</summary>
           <label for="f-launch">Launch with</label>
           <div class="field-row">
             <input class="input" id="f-launch" value="${esc(g.launchTarget || '')}" placeholder="Empty = the executable above. Or a launcher, shortcut or steam:// link" />
             <button class="btn btn-ghost" type="button" data-browse-launch style="flex:0 0 auto">Browse</button>
           </div>
+          ${IS_LINUX_UI ? `
+          <div class="ge-linux-run" data-linux-run>
+            <label for="f-args">Arguments</label>
+            <input class="input" id="f-args" value="${esc(joinLaunchArgs(g.launchArgs))}" placeholder="e.g. -windowed -skipintro" />
+            <label for="f-runner">Run with</label>
+            <select class="select" id="f-runner">
+              <option value="auto">Automatic — Linux programs directly, Windows .exe through Proton or Wine</option>
+              <option value="native">Directly (a Linux program or script)</option>
+              <option value="proton">Proton</option>
+              <option value="wine">Wine</option>
+            </select>
+            <div data-proton-row>
+              <label for="f-proton">Proton</label>
+              <div class="field-row">
+                <input class="input" id="f-proton" list="f-proton-list" value="${esc(g.protonPath || '')}" placeholder="Empty = the newest Proton GameVault finds" />
+                <datalist id="f-proton-list"></datalist>
+                <button class="btn btn-ghost" type="button" data-browse-proton style="flex:0 0 auto">Browse</button>
+              </div>
+            </div>
+            <div data-prefix-row>
+              <label for="f-prefix">Wine prefix</label>
+              <div class="field-row">
+                <input class="input" id="f-prefix" value="${esc(g.winePrefix || '')}" placeholder="Empty = Wine's own (~/.wine), or one for this game under Proton" />
+                <button class="btn btn-ghost" type="button" data-browse-prefix style="flex:0 0 auto">Browse</button>
+              </div>
+            </div>
+            <div class="hint">For an .exe or Linux program. Games that start through Steam, Lutris, Heroic or a link use their launcher's settings.</div>
+          </div>` : ''}
           <label for="f-track-mode">Count playtime while</label>
           <select class="select" id="f-track-mode">
             <option value="auto">Automatic — the game's exe, or Steam says it's running</option>
@@ -5956,6 +6010,31 @@
     const syncTrackRow = () => { trackRow.hidden = trackModeEl.value !== 'exe'; if (trackRow.hidden) detectList.hidden = true; };
     trackModeEl.onchange = syncTrackRow;
     syncTrackRow();
+    // Linux: arguments, runner, Proton build and Wine prefix
+    const runnerEl = card.querySelector('#f-runner');
+    if (runnerEl) {
+      runnerEl.value = ['auto', 'native', 'wine', 'proton'].includes(g.runner) ? g.runner : 'auto';
+      runnerEl.dataset.atOpen = runnerEl.value;
+      const syncRunnerRows = () => {
+        card.querySelector('[data-proton-row]').hidden = !['auto', 'proton'].includes(runnerEl.value);
+        card.querySelector('[data-prefix-row]').hidden = runnerEl.value === 'native';
+      };
+      runnerEl.onchange = syncRunnerRows;
+      syncRunnerRows();
+      if (api.getPlatformInfo) api.getPlatformInfo().then((info) => {
+        const dl = card.querySelector('#f-proton-list');
+        if (!dl || !info || !Array.isArray(info.protons)) return;
+        for (const p of info.protons) { const o = document.createElement('option'); o.value = p; dl.appendChild(o); }
+      }).catch(() => {});
+      card.querySelector('[data-browse-proton]').onclick = async () => {
+        const file = await api.pickExe(card.querySelector('#f-proton').value.trim(), 'proton');
+        if (file) card.querySelector('#f-proton').value = file;
+      };
+      card.querySelector('[data-browse-prefix]').onclick = async () => {
+        const dir = await api.pickExe(card.querySelector('#f-prefix').value.trim(), 'prefix');
+        if (dir) card.querySelector('#f-prefix').value = dir;
+      };
+    }
     card.querySelector('[data-browse-launch]').onclick = async () => {
       const start = card.querySelector('#f-launch').value.trim().replace(/^"|"$/g, '') || card.querySelector('#f-exe').value.trim().replace(/^"|"$/g, '') || g.installDir || '';
       const file = await api.pickExe(start, 'target');
@@ -6040,6 +6119,15 @@
       const looksAbsolute = (v) => /^[a-zA-Z]:[\\/]|^\\\\|^\//.test(v) || /^[a-z][a-z0-9+.-]+:/i.test(v);
       if (exePath && !looksAbsolute(exePath)) { refuse('The .exe needs its full path, like C:\\Games\\Game\\game.exe', '#f-exe'); return; }
       if (launchTarget && !looksAbsolute(launchTarget)) { refuse('“Launch with” needs a full path or a link like steam://…', '#f-launch'); return; }
+      const linuxRun = runnerEl ? {
+        launchArgs: splitLaunchArgs(card.querySelector('#f-args').value),
+        runner: runnerEl.value,
+        protonPath: unquote(card.querySelector('#f-proton').value),
+        winePrefix: unquote(card.querySelector('#f-prefix').value),
+      } : null;
+      const homePath = (v) => !v || /^\/|^~(\/|$)/.test(v);
+      if (linuxRun && !homePath(linuxRun.protonPath)) { refuse('Proton needs the full path to its “proton” file', '#f-proton'); return; }
+      if (linuxRun && !homePath(linuxRun.winePrefix)) { refuse('The Wine prefix needs its full path, like ~/.wine', '#f-prefix'); return; }
       // text the number field can't read ('214e', '-') must not save as 0 h
       const hoursBad = card.querySelector('#f-hours');
       if (hoursBad && hoursBad.validity && hoursBad.validity.badInput) {
@@ -6118,6 +6206,7 @@
           sgdbId: chosen ? chosen.id : null,
           steamAppId,
           launchTarget,
+          ...(linuxRun || {}),
           trackMode,
           trackExe,
           artVersion: 2,
@@ -6144,6 +6233,12 @@
         if (edited('#f-notes')) patch.notes = notes;
         if (edited('#f-steam')) patch.steamAppId = steamAppId;
         if (edited('#f-launch')) patch.launchTarget = launchTarget;
+        if (linuxRun) {
+          if (edited('#f-args')) patch.launchArgs = linuxRun.launchArgs;
+          if (linuxRun.runner !== runnerEl.dataset.atOpen) patch.runner = linuxRun.runner;
+          if (edited('#f-proton')) patch.protonPath = linuxRun.protonPath;
+          if (edited('#f-prefix')) patch.winePrefix = linuxRun.winePrefix;
+        }
         if (trackModeEl.value !== trackModeAtOpen || edited('#f-track-exe')) { patch.trackMode = trackMode; patch.trackExe = trackExe; }
         if (finished !== editFinished || wishlisted !== editWish) { patch.status = nextStatus; patch.wishlisted = isWish; }
         if (chosen && chosen.id !== g.sgdbId) patch.sgdbId = chosen.id;
@@ -6252,11 +6347,21 @@
     if (!g.installDir && c.installDir) g.installDir = c.installDir;
     if (!g.steamAppId && c.steamAppId) g.steamAppId = Number(c.steamAppId) || c.steamAppId;
     if (!g.sourceId && c.sourceId) g.sourceId = c.sourceId;
-    if (!g.launchTarget && c.launchTarget) g.launchTarget = c.launchTarget;
+    copyLaunchFields(g, c);
     if (!(Number(g.hours) > 0) && Number(c.hours) > 0) g.hours = Number(c.hours);
     g.wishlisted = false;
     g.status = statusOutOfWishlist(g);
     delete g.wishRank;
+  }
+
+  // The launch fields a scan found (importers.js fills them in), for a game
+  // that has none of its own yet.
+  function copyLaunchFields(g, c) {
+    if (!g.launchTarget && c.launchTarget) g.launchTarget = String(c.launchTarget);
+    if (!(Array.isArray(g.launchArgs) && g.launchArgs.length) && Array.isArray(c.launchArgs) && c.launchArgs.length) g.launchArgs = c.launchArgs.map(String);
+    if ((!g.runner || g.runner === 'auto') && ['native', 'wine', 'proton'].includes(c.runner)) g.runner = c.runner;
+    if (!g.winePrefix && c.winePrefix) g.winePrefix = String(c.winePrefix);
+    if (!g.protonPath && c.protonPath) g.protonPath = String(c.protonPath);
   }
 
   function gameFromCandidate(c, sourceLabel) {
@@ -6277,8 +6382,9 @@
       added: Date.now(),
       iconUrl: c.iconPath ? fileUrl(c.iconPath) : null,
     };
-    // Heroic, Lutris and Bottles games start through their launcher
-    if (c.launchTarget) g.launchTarget = String(c.launchTarget);
+    // Heroic, Lutris and Bottles games start through their launcher; the
+    // rest keep how their source ran them (arguments, Wine/Proton, prefix)
+    copyLaunchFields(g, c);
     return g;
   }
 

@@ -107,7 +107,7 @@ contextBridge.exposeInMainWorld('api', {
   onLaunchError: (cb) => ipcRenderer.on('game:launch-error', (_, d) => cb(d)),
 
   // Pick exe file
-  pickExe: (startAt, kind) => ipcRenderer.invoke('pick:exe', typeof startAt === 'string' ? startAt : '', kind === 'target' ? 'target' : 'exe'),
+  pickExe: (startAt, kind) => ipcRenderer.invoke('pick:exe', typeof startAt === 'string' ? startAt : '', ['target', 'proton', 'prefix'].includes(kind) ? kind : 'exe'),
   showInFolder: (path) => ipcRenderer.send('game:show-in-folder', path),
 
   // SteamGridDB search
