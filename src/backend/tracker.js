@@ -2,7 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const { resolveSteamInstallDir, findMainExe } = require('./scanner.js');
 const platform = require('./platform.js');
-const linuxProcs = require('./linux-procs.js');
+// Linux only: not in the Windows build, loaded on first use (lazy.js)
+const linuxProcs = require('./lazy.js')(() => require('./linux-procs.js'));
 
 let trackerWin = null;
 function setTrackerWindow(w) { trackerWin = w; win = w; }

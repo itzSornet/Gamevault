@@ -5,7 +5,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { loadConfig, saveConfig } = require('./data.js');
-const pkgUpdate = require('./linux-pkg-update.js');
+// Linux only: not in the Windows build, loaded on first use (lazy.js)
+const pkgUpdate = require('./lazy.js')(() => require('./linux-pkg-update.js'));
 
 // Self-update requires the app to be able to replace its own bundle.
 // Windows (NSIS) and Linux AppImages can; a package-manager install
@@ -16,7 +17,7 @@ const MANUAL_UPDATE = app.isPackaged && !CAN_SELF_UPDATE;
 const MANUAL_UPDATE_COMMAND = 'sudo pacman -Syu';
 // A pacman install updates in the app too: it downloads the release's package
 // and installs it with pkexec, or in a terminal (linux-pkg-update.js).
-const PACMAN_INSTALL = pkgUpdate.isPacmanInstall({
+const PACMAN_INSTALL = process.platform === 'linux' && pkgUpdate.isPacmanInstall({
   platform: process.platform, isPackaged: app.isPackaged, appImage: process.env.APPIMAGE,
   exePath: process.execPath, exists: fs.existsSync,
 });

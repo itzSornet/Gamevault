@@ -97,6 +97,16 @@
     if (started) out.push(cur);
     return out;
   }
+  // 'DXVK_HUD=fps NAME="two words"' -> { DXVK_HUD: 'fps', NAME: 'two words' }; null if a part isn't NAME=value
+  function parseEnvLine(line) {
+    const out = {};
+    for (const part of splitLaunchArgs(line)) {
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(part);
+      if (!m) return null;
+      out[m[1]] = m[2];
+    }
+    return out;
+  }
   // Names compared for "same game": letters and digits of any script, case
   // and width folded ('ゼルダの伝説' stays itself, not '')
   // letters and digits of any script; a name made only of symbols or emoji
@@ -5410,20 +5420,20 @@
           </div>
         </section>
 
-        <details class="field adv-launch" ${g.launchTarget || g.trackExe || (g.trackMode && g.trackMode !== 'auto') || (IS_LINUX_UI && ((g.runner && g.runner !== 'auto') || g.protonPath || g.winePrefix || (Array.isArray(g.launchArgs) && g.launchArgs.length))) ? 'open' : ''}>
+        <details class="field adv-launch" ${g.launchTarget || g.trackExe || (g.trackMode && g.trackMode !== 'auto') || (Array.isArray(g.launchArgs) && g.launchArgs.length) || (IS_LINUX_UI && ((g.runner && g.runner !== 'auto') || g.protonPath || g.winePrefix || g.gameMode || g.mangoHud || (g.launchEnv && Object.keys(g.launchEnv).length))) ? 'open' : ''}>
           <summary>Launch &amp; tracking</summary>
           <label for="f-launch">Launch with</label>
           <div class="field-row">
             <input class="input" id="f-launch" value="${esc(g.launchTarget || '')}" placeholder="Empty = the executable above. Or a launcher, shortcut or steam:// link" />
             <button class="btn btn-ghost" type="button" data-browse-launch style="flex:0 0 auto">Browse</button>
           </div>
+          <label for="f-args">Arguments</label>
+          <input class="input" id="f-args" value="${esc(joinLaunchArgs(g.launchArgs))}" placeholder="e.g. -windowed -skipintro" />
           ${IS_LINUX_UI ? `
           <div class="ge-linux-run" data-linux-run>
-            <label for="f-args">Arguments</label>
-            <input class="input" id="f-args" value="${esc(joinLaunchArgs(g.launchArgs))}" placeholder="e.g. -windowed -skipintro" />
             <label for="f-runner">Run with</label>
             <select class="select" id="f-runner">
-              <option value="auto">Automatic — Linux programs directly, Windows .exe through Proton or Wine</option>
+              <option value="auto">Automatic — Linux programs directly, Windows .exe through Proton</option>
               <option value="native">Directly (a Linux program or script)</option>
               <option value="proton">Proton</option>
               <option value="wine">Wine</option>
@@ -5439,10 +5449,22 @@
             <div data-prefix-row>
               <label for="f-prefix">Wine prefix</label>
               <div class="field-row">
-                <input class="input" id="f-prefix" value="${esc(g.winePrefix || '')}" placeholder="Empty = Wine's own (~/.wine), or one for this game under Proton" />
+                <input class="input" id="f-prefix" value="${esc(g.winePrefix || '')}" placeholder="Empty = its own prefix, made the first time it starts (Wine: ~/.wine)" />
                 <button class="btn btn-ghost" type="button" data-browse-prefix style="flex:0 0 auto">Browse</button>
               </div>
             </div>
+            <div class="hint" data-umu-hint></div>
+            <div class="ge-prefix-tools" data-prefix-tools>
+              <button class="btn btn-ghost btn-sm" type="button" data-prefix-tool="winecfg">Wine settings</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-prefix-tool="winetricks">Winetricks</button>
+              <button class="btn btn-ghost btn-sm" type="button" data-prefix-tool="folder">Open prefix folder</button>
+            </div>
+            <div class="ge-extras">
+              <label class="ge-check"><input type="checkbox" id="f-gamemode" ${g.gameMode ? 'checked' : ''} /> <span>GameMode</span> <small data-tool-missing="gamemode" hidden>not installed</small></label>
+              <label class="ge-check"><input type="checkbox" id="f-mangohud" ${g.mangoHud ? 'checked' : ''} /> <span>MangoHud overlay</span> <small data-tool-missing="mangohud" hidden>not installed</small></label>
+            </div>
+            <label for="f-env">Environment variables</label>
+            <input class="input" id="f-env" value="${esc(Object.entries(g.launchEnv && typeof g.launchEnv === 'object' ? g.launchEnv : {}).map(([k, v]) => joinLaunchArgs([`${k}=${v}`])).join(' '))}" placeholder="e.g. PROTON_ENABLE_WAYLAND=1 DXVK_HUD=fps" />
             <div class="hint">For an .exe or Linux program. Games that start through Steam, Lutris, Heroic or a link use their launcher's settings.</div>
           </div>` : ''}
           <label for="f-track-mode">Count playtime while</label>
@@ -6030,10 +6052,30 @@
       const syncRunnerRows = () => {
         card.querySelector('[data-proton-row]').hidden = !['auto', 'proton'].includes(runnerEl.value);
         card.querySelector('[data-prefix-row]').hidden = runnerEl.value === 'native';
+        // prefix tools only for a game that is already saved
+        card.querySelector('[data-prefix-tools]').hidden = runnerEl.value === 'native' || isNew;
       };
+      for (const b of card.querySelectorAll('[data-prefix-tool]')) {
+        b.onclick = async () => {
+          if (!api.prefixTool) return;
+          b.disabled = true;
+          const r = await api.prefixTool(g.id, b.dataset.prefixTool).catch(() => null);
+          b.disabled = false;
+          if (r && r.message) toast(r.message, r.ok ? 'ok' : 'error');
+          else if (r && r.ok && b.dataset.prefixTool !== 'folder') toast(b.dataset.prefixTool === 'winecfg' ? 'Opening Wine settings…' : 'Opening Winetricks…', 'ok');
+        };
+      }
       runnerEl.onchange = syncRunnerRows;
       syncRunnerRows();
       if (api.getPlatformInfo) api.getPlatformInfo().then((info) => {
+        const t = (info && info.tools) || {};
+        for (const el of card.querySelectorAll('[data-tool-missing]')) el.hidden = !!t[el.dataset.toolMissing];
+        const hint = card.querySelector('[data-umu-hint]');
+        if (hint) hint.textContent = t.umu
+          ? 'Windows games run through umu-launcher, like Heroic and Lutris: Proton in Steam’s runtime, with per-game fixes. Each game gets its own prefix.'
+          : 'Tip: install umu-launcher for the same Proton setup Heroic and Lutris use (Steam’s runtime and per-game fixes).';
+        const wt = card.querySelector('[data-prefix-tool="winetricks"]');
+        if (wt && !t.umu && !t.winetricks) wt.hidden = true;
         const dl = card.querySelector('#f-proton-list');
         if (!dl || !info || !Array.isArray(info.protons)) return;
         for (const p of info.protons) { const o = document.createElement('option'); o.value = p; dl.appendChild(o); }
@@ -6131,9 +6173,15 @@
       const looksAbsolute = (v) => /^[a-zA-Z]:[\\/]|^\\\\|^\//.test(v) || /^[a-z][a-z0-9+.-]+:/i.test(v);
       if (exePath && !looksAbsolute(exePath)) { refuse('The .exe needs its full path, like C:\\Games\\Game\\game.exe', '#f-exe'); return; }
       if (launchTarget && !looksAbsolute(launchTarget)) { refuse('“Launch with” needs a full path or a link like steam://…', '#f-launch'); return; }
+      const launchArgs = splitLaunchArgs(card.querySelector('#f-args').value);
+      const envLine = runnerEl ? card.querySelector('#f-env').value.trim() : '';
+      const launchEnv = runnerEl ? parseEnvLine(envLine) : null;
+      if (runnerEl && !launchEnv) { refuse('Environment variables go as NAME=value, separated by spaces', '#f-env'); return; }
       const linuxRun = runnerEl ? {
-        launchArgs: splitLaunchArgs(card.querySelector('#f-args').value),
         runner: runnerEl.value,
+        gameMode: card.querySelector('#f-gamemode').checked,
+        mangoHud: card.querySelector('#f-mangohud').checked,
+        launchEnv,
         protonPath: unquote(card.querySelector('#f-proton').value),
         winePrefix: unquote(card.querySelector('#f-prefix').value),
       } : null;
@@ -6218,6 +6266,7 @@
           sgdbId: chosen ? chosen.id : null,
           steamAppId,
           launchTarget,
+          ...(launchArgs.length ? { launchArgs } : {}),
           ...(linuxRun || {}),
           trackMode,
           trackExe,
@@ -6245,8 +6294,11 @@
         if (edited('#f-notes')) patch.notes = notes;
         if (edited('#f-steam')) patch.steamAppId = steamAppId;
         if (edited('#f-launch')) patch.launchTarget = launchTarget;
+        if (edited('#f-args')) patch.launchArgs = launchArgs;
         if (linuxRun) {
-          if (edited('#f-args')) patch.launchArgs = linuxRun.launchArgs;
+          if (!!g.gameMode !== linuxRun.gameMode) patch.gameMode = linuxRun.gameMode;
+          if (!!g.mangoHud !== linuxRun.mangoHud) patch.mangoHud = linuxRun.mangoHud;
+          if (edited('#f-env')) patch.launchEnv = linuxRun.launchEnv;
           if (linuxRun.runner !== runnerEl.dataset.atOpen) patch.runner = linuxRun.runner;
           if (edited('#f-proton')) patch.protonPath = linuxRun.protonPath;
           if (edited('#f-prefix')) patch.winePrefix = linuxRun.winePrefix;
@@ -8718,7 +8770,11 @@
             stRow('Per-game settings', 'If a game launches through a launcher or wrapper, open the game → Edit → <b>Launch &amp; tracking</b> and use <b>Detect</b> to pick the real game.', '')) +
           (info.platform === 'linux'
             ? stCard('Windows games on Linux',
-              stRow('Proton', info.protonPath ? `Using <code class="st-code">${esc(info.protonPath)}</code>` : 'No Proton build found. Install Proton through Steam, or Wine for non-Steam games.', ''))
+              stRow('umu-launcher', (info.tools && info.tools.umu)
+                ? 'Installed. Windows games run through it like in Heroic and Lutris: Proton inside Steam’s runtime, with per-game fixes, each game in its own prefix.'
+                : 'Not installed. Install <b>umu-launcher</b> from your package manager for the setup Heroic and Lutris use; it also brings its own Proton. Until then GameVault runs Proton directly.', '') +
+              stRow('Proton', info.protonPath ? `Using <code class="st-code">${esc(info.protonPath)}</code> unless a game picks another one` : ((info.tools && info.tools.umu) ? 'None installed: umu-launcher downloads its own the first time a game starts.' : 'No Proton build found. Install Proton through Steam, or Wine for non-Steam games.'), '') +
+              stRow('Extras', ['gamemode', 'mangohud', 'winetricks'].map((k) => `${{ gamemode: 'GameMode', mangohud: 'MangoHud', winetricks: 'Winetricks' }[k]}: ${(info.tools && info.tools[k]) ? 'installed' : 'not installed'}`).join(' · ') + '. Turn them on per game in Edit → Launch &amp; tracking.', ''))
             : ''),
         wire(panel) {
           wirePills(panel, '[data-afk]', (v) => {

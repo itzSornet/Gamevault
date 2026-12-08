@@ -39,9 +39,43 @@ function compatDataFromPrefix(prefix) {
   return path.basename(prefix) === 'pfx' ? path.dirname(prefix) : prefix;
 }
 
+// The prefix folder GameVault gives a game that runs through Proton when the
+// game names none (the folder Proton calls STEAM_COMPAT_DATA_PATH; the Wine
+// prefix proper is <it>/pfx).
+//   a Steam game        Steam's own: <Steam>/steamapps/compatdata/<appid>
+//   one GameVault set up there before 2.1 (compatdata/<gameId>): kept, saves live in it
+//   anything else       ~/.local/share/gamevault/prefixes/<gameId>, like Heroic and Lutris
+function defaultCompatRoot(o, steamRoot, exists) {
+  if (o.steamAppId && steamRoot) return path.join(steamRoot, 'steamapps', 'compatdata', String(o.steamAppId));
+  const legacy = steamRoot ? path.join(steamRoot, 'steamapps', 'compatdata', String(o.gameId)) : '';
+  if (legacy && exists(legacy)) return legacy;
+  return gamePrefixRoot(o.gameId, o.env, o.home);
+}
+
+// ~/.local/share/gamevault/prefixes/<gameId> (XDG_DATA_HOME respected)
+function gamePrefixRoot(gameId, env, home) {
+  const e = env || {};
+  const data = e.XDG_DATA_HOME && e.XDG_DATA_HOME.startsWith('/') ? e.XDG_DATA_HOME : path.join(home || e.HOME || '', '.local', 'share');
+  return path.join(data, 'gamevault', 'prefixes', String(gameId).replace(/[^A-Za-z0-9_-]/g, '_'));
+}
+
+// "DXVK_HUD=fps PROTON_ENABLE_WAYLAND=1 NAME=\"two words\"" -> { DXVK_HUD: 'fps', ... }
+// Returns null when a part isn't KEY=VALUE.
+function parseEnvLine(line) {
+  const out = {};
+  for (const part of splitArgs(String(line || ''))) {
+    const m = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(part);
+    if (!m) return null;
+    out[m[1]] = m[2];
+  }
+  return out;
+}
+
 // What to run for a game file on Linux.
 // o: { target, kind, runner ('native'|'wine'|'proton'), protonPath, winePrefix,
-//      steamClientRoot, steamAppId, gameId, args, installDir, env, home, exists }
+//      steamClientRoot, steamAppId, gameId, args, installDir, env, home, exists,
+//      umu (path to umu-run, or ''), gameMode (path to gamemoderun, or ''),
+//      mangoHud (bool), extraEnv ({ KEY: value }) }
 // -> { cmd, argv, cwd, env, mkdir } (mkdir: a folder to create first, or '')
 function planLinuxSpawn(o) {
   const exists = o.exists || (() => false);
@@ -55,30 +89,75 @@ function planLinuxSpawn(o) {
     plan.cmd = 'wine';
     plan.argv = [o.target, ...args];
     if (prefix) plan.env = { ...baseEnv, WINEPREFIX: prefix };
-    return plan;
-  }
-
-  if (o.runner === 'proton') {
-    const libRoot = steamRootFor(o.protonPath, exists);
+  } else if (o.runner === 'proton') {
+    const libRoot = o.protonPath ? steamRootFor(o.protonPath, exists) : '';
     // Proton wants the Steam client folder; a GE build sits inside it, but
     // Valve's Proton can sit in another library, so a known client wins.
     const client = o.steamClientRoot || libRoot;
-    const compat = prefix
-      ? compatDataFromPrefix(prefix)
-      : path.join(client || libRoot, 'steamapps', 'compatdata', String(o.steamAppId || o.gameId));
-    plan.cmd = o.protonPath;
-    plan.argv = ['run', o.target, ...args];
-    plan.env = { ...baseEnv, STEAM_COMPAT_DATA_PATH: compat, STEAM_COMPAT_CLIENT_INSTALL_PATH: client || libRoot };
-    if (o.steamAppId) plan.env.SteamAppId = plan.env.SteamGameId = String(o.steamAppId);
+    const compat = prefix ? compatDataFromPrefix(prefix) : defaultCompatRoot(o, client, exists);
     plan.mkdir = compat;
-    return plan;
-  }
-
-  if (o.kind === 'script') {
+    if (o.umu) {
+      // umu-launcher (what Heroic and Lutris use): Proton inside the Steam
+      // Linux Runtime, with protonfixes for the game. Its WINEPREFIX is the
+      // same folder Proton's STEAM_COMPAT_DATA_PATH is (umu links pfx -> .
+      // when there is no pfx folder), so a prefix works with or without it.
+      plan.cmd = o.umu;
+      plan.argv = [o.target, ...args];
+      plan.env = { ...baseEnv, WINEPREFIX: compat, GAMEID: o.steamAppId ? `umu-${o.steamAppId}` : 'umu-default' };
+      // no Proton picked or found: umu downloads its own (UMU-Proton)
+      if (o.protonPath) plan.env.PROTONPATH = path.dirname(o.protonPath);
+      else delete plan.env.PROTONPATH;
+    } else {
+      plan.cmd = o.protonPath;
+      plan.argv = ['run', o.target, ...args];
+      plan.env = { ...baseEnv, STEAM_COMPAT_DATA_PATH: compat, STEAM_COMPAT_CLIENT_INSTALL_PATH: client || libRoot };
+    }
+    if (o.steamAppId) plan.env.SteamAppId = plan.env.SteamGameId = String(o.steamAppId);
+  } else if (o.kind === 'script') {
     plan.cmd = '/bin/sh';
     plan.argv = [o.target, ...args];
   }
+  return withExtras(plan, o);
+}
+
+// GameMode, MangoHud and the game's own environment variables, for every runner.
+function withExtras(plan, o) {
+  const extra = o.extraEnv && typeof o.extraEnv === 'object' ? o.extraEnv : null;
+  if (o.mangoHud || (extra && Object.keys(extra).length)) {
+    plan.env = { ...plan.env };
+    if (o.mangoHud) plan.env.MANGOHUD = '1';
+    if (extra) for (const [k, v] of Object.entries(extra)) plan.env[k] = String(v);
+  }
+  if (o.gameMode) {
+    plan.argv = [plan.cmd, ...plan.argv];
+    plan.cmd = o.gameMode;
+  }
   return plan;
+}
+
+// Prefix tools for a game's prefix: the Wine settings window and Winetricks.
+// Same env as the game, so they open the prefix the game runs in.
+// tool: 'winecfg' | 'winetricks'. Returns a plan like planLinuxSpawn, or null.
+function planPrefixTool(tool, o) {
+  if (tool !== 'winecfg' && tool !== 'winetricks') return null;
+  if (o.runner === 'proton' && o.umu) {
+    // umu runs "winetricks" itself (with Proton's wine); winecfg runs as a program
+    const p = planLinuxSpawn({ ...o, target: tool, args: [], gameMode: '', mangoHud: false });
+    p.cwd = o.home || p.cwd;
+    return p;
+  }
+  if (o.runner === 'proton') {
+    if (tool === 'winetricks') return null; // needs umu or Wine
+    const p = planLinuxSpawn({ ...o, target: 'winecfg', args: [], gameMode: '', mangoHud: false });
+    p.cwd = o.home || p.cwd;
+    return p;
+  }
+  // Wine
+  const prefix = expandHome(o.winePrefix, o.home || (o.env || {}).HOME);
+  const env = prefix ? { ...(o.env || {}), WINEPREFIX: prefix } : (o.env || {});
+  return tool === 'winecfg'
+    ? { cmd: 'winecfg', argv: [], cwd: o.home || '/', env, mkdir: '' }
+    : { cmd: 'winetricks', argv: [], cwd: o.home || '/', env, mkdir: '' };
 }
 
 // Launcher links (lutris:rungameid/3, heroic://launch/gog/123, bottles:run/…)
@@ -172,6 +251,10 @@ module.exports = {
   expandHome,
   compatDataFromPrefix,
   planLinuxSpawn,
+  planPrefixTool,
+  gamePrefixRoot,
+  defaultCompatRoot,
+  parseEnvLine,
   uriCommand,
   uriScheme,
   desktopCommand,

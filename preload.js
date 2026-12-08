@@ -107,6 +107,7 @@ contextBridge.exposeInMainWorld('api', {
   onLaunchError: (cb) => ipcRenderer.on('game:launch-error', (_, d) => cb(d)),
 
   // Pick exe file
+  prefixTool: (gameId, tool) => ipcRenderer.invoke('game:prefix-tool', String(gameId), ['winecfg', 'winetricks', 'folder'].includes(tool) ? tool : ''),
   pickExe: (startAt, kind) => ipcRenderer.invoke('pick:exe', typeof startAt === 'string' ? startAt : '', ['target', 'proton', 'prefix'].includes(kind) ? kind : 'exe'),
   showInFolder: (path) => ipcRenderer.send('game:show-in-folder', path),
 

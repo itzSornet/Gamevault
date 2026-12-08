@@ -40,13 +40,6 @@
     "directories": {
       "output": "dist"
     },
-    "files": [
-      "main.js",
-      "preload.js",
-      "package.json",
-      "LICENSE",
-      "src/**/*"
-    ],
     "win": {
       "target": [
         {
@@ -56,7 +49,18 @@
           ]
         }
       ],
-      "icon": "src/icon.ico"
+      "icon": "src/icon.ico",
+      "files": [
+        "main.js",
+        "preload.js",
+        "package.json",
+        "LICENSE",
+        "src/**/*",
+        "!src/backend/linux-procs.js",
+        "!src/backend/linux-runtime.js",
+        "!src/backend/linux-pkg-update.js",
+        "!src/backend/sources/linux-desktop.js"
+      ]
     },
     "linux": {
       "target": [
@@ -75,7 +79,17 @@
       "category": "Game",
       "maintainer": "itzSornet <itzsornet@users.noreply.github.com>",
       "synopsis": "Modern personal game library manager and playtime tracker",
-      "description": "GameVault is a modern personal game library manager, playtime tracker, and launcher."
+      "description": "GameVault is a modern personal game library manager, playtime tracker, and launcher.",
+      "files": [
+        "main.js",
+        "preload.js",
+        "package.json",
+        "LICENSE",
+        "src/**/*",
+        "!src/backend/sources/windows.js",
+        "!src/backend/sources/windows-inventory.js",
+        "!src/icon.ico"
+      ]
     },
     "nsis": {
       "oneClick": false,

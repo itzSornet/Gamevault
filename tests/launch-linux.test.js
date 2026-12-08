@@ -110,9 +110,64 @@ test('planLinuxSpawn: GE Proton gets the Steam folder, not the drive above it', 
   assert.equal(p.cmd, '/mnt/steam/Steam/compatibilitytools.d/GE-Proton10-4/proton');
   assert.deepEqual(p.argv, ['run', '/games/x/x.exe', '-dx11']);
   assert.equal(p.env.STEAM_COMPAT_CLIENT_INSTALL_PATH, '/mnt/steam/Steam');
-  assert.equal(p.env.STEAM_COMPAT_DATA_PATH, '/mnt/steam/Steam/steamapps/compatdata/g1');
+  // a non-Steam game gets its own prefix in GameVault's folder, not in Steam's
+  assert.equal(p.env.STEAM_COMPAT_DATA_PATH, `${HOME}/.local/share/gamevault/prefixes/g1`);
   assert.equal(p.mkdir, p.env.STEAM_COMPAT_DATA_PATH);
   assert.equal(p.cwd, '/games/x');
+});
+
+test('planLinuxSpawn: a prefix GameVault made in Steam\'s compatdata before 2.1 is kept', () => {
+  const fs = fakeFs({ '/s/steamapps/compatdata/g1/pfx/drive_c/x': '' });
+  const p = plan.planLinuxSpawn({ target: '/g/a.exe', kind: 'pe', runner: 'proton', protonPath: '/s/compatibilitytools.d/GE/proton', steamClientRoot: '/s', gameId: 'g1', env: { HOME }, exists: fs.existsSync });
+  assert.equal(p.env.STEAM_COMPAT_DATA_PATH, '/s/steamapps/compatdata/g1');
+});
+
+test('planLinuxSpawn: with umu-run, Proton runs in the Steam runtime with protonfixes', () => {
+  const steam = plan.planLinuxSpawn({ target: '/g/a.exe', kind: 'pe', runner: 'proton', umu: '/usr/bin/umu-run', protonPath: '/s/compatibilitytools.d/GE/proton', steamClientRoot: '/s', steamAppId: 4242, gameId: 'x', args: ['-dx11'], env: { HOME, PROTONPATH: 'stale' } });
+  assert.equal(steam.cmd, '/usr/bin/umu-run');
+  assert.deepEqual(steam.argv, ['/g/a.exe', '-dx11']);
+  assert.equal(steam.env.WINEPREFIX, '/s/steamapps/compatdata/4242');
+  assert.equal(steam.env.GAMEID, 'umu-4242');
+  assert.equal(steam.env.PROTONPATH, '/s/compatibilitytools.d/GE');
+  assert.equal(steam.env.STEAM_COMPAT_DATA_PATH, undefined);
+  // nothing found: umu picks (downloads) its own Proton
+  const any = plan.planLinuxSpawn({ target: '/g/a.exe', kind: 'pe', runner: 'proton', umu: 'umu-run', gameId: 'y', env: { HOME, PROTONPATH: 'stale' }, home: HOME });
+  assert.equal(any.env.GAMEID, 'umu-default');
+  assert.equal(any.env.PROTONPATH, undefined);
+  assert.equal(any.env.WINEPREFIX, `${HOME}/.local/share/gamevault/prefixes/y`);
+  assert.equal(any.mkdir, any.env.WINEPREFIX);
+});
+
+test('planLinuxSpawn: GameMode wraps the command, MangoHud and the game\'s env go in', () => {
+  const p = plan.planLinuxSpawn({ target: '/g/a.exe', kind: 'pe', runner: 'proton', umu: 'umu-run', gameId: 'y', env: { HOME, A: '1' }, gameMode: '/usr/bin/gamemoderun', mangoHud: true, extraEnv: { DXVK_HUD: 'fps', A: '2' } });
+  assert.equal(p.cmd, '/usr/bin/gamemoderun');
+  assert.deepEqual(p.argv, ['umu-run', '/g/a.exe']);
+  assert.equal(p.env.MANGOHUD, '1');
+  assert.equal(p.env.DXVK_HUD, 'fps');
+  assert.equal(p.env.A, '2');
+  const n = plan.planLinuxSpawn({ target: '/g/run.sh', kind: 'script', runner: 'native', gameMode: 'gamemoderun' });
+  assert.deepEqual([n.cmd, ...n.argv], ['gamemoderun', '/bin/sh', '/g/run.sh']);
+});
+
+test('parseEnvLine reads KEY=VALUE pairs and refuses anything else', () => {
+  assert.deepEqual(plan.parseEnvLine('DXVK_HUD=fps PROTON_ENABLE_WAYLAND=1 NAME="two words"'), { DXVK_HUD: 'fps', PROTON_ENABLE_WAYLAND: '1', NAME: 'two words' });
+  assert.deepEqual(plan.parseEnvLine(''), {});
+  assert.equal(plan.parseEnvLine('fps'), null);
+  assert.equal(plan.parseEnvLine('1A=x'), null);
+});
+
+test('planPrefixTool: Wine settings and Winetricks open the game\'s own prefix', () => {
+  const base = { kind: 'pe', runner: 'proton', umu: 'umu-run', gameId: 'y', env: { HOME }, home: HOME, gameMode: 'gamemoderun', mangoHud: true };
+  const cfg = plan.planPrefixTool('winecfg', base);
+  assert.deepEqual([cfg.cmd, ...cfg.argv], ['umu-run', 'winecfg']);
+  assert.equal(cfg.env.WINEPREFIX, `${HOME}/.local/share/gamevault/prefixes/y`);
+  assert.equal(cfg.env.MANGOHUD, undefined);
+  assert.deepEqual([plan.planPrefixTool('winetricks', base).cmd, ...plan.planPrefixTool('winetricks', base).argv], ['umu-run', 'winetricks']);
+  assert.equal(plan.planPrefixTool('winetricks', { ...base, umu: '', protonPath: '/s/p/proton' }), null);
+  const wine = plan.planPrefixTool('winetricks', { runner: 'wine', winePrefix: '~/.wine-x', home: HOME, env: { HOME } });
+  assert.equal(wine.cmd, 'winetricks');
+  assert.equal(wine.env.WINEPREFIX, `${HOME}/.wine-x`);
+  assert.equal(plan.planPrefixTool('rm', base), null);
 });
 
 test('planLinuxSpawn: Proton in a second library uses the Steam client folder', () => {

@@ -11,10 +11,12 @@ const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
 const platform = require('./src/backend/platform.js');
-const LinuxProcs = require('./src/backend/linux-procs.js');
+const lazy = require('./src/backend/lazy.js');
+// Linux-only modules: not in the Windows build, loaded on first use (lazy.js)
+const LinuxProcs = lazy(() => require('./src/backend/linux-procs.js'));
 const launchPlan = require('./src/backend/launch-plan.js');
 const os = require('os');
-const linuxRuntime = require('./src/backend/linux-runtime.js');
+const linuxRuntime = lazy(() => require('./src/backend/linux-runtime.js'));
 const windowPolicy = require('./src/backend/window-policy.js');
 
 const { DATA_PATH, loadGames, saveGames, lastLoadIssue, cacheImage, cacheGameImages, normalizeLegacyFileUrl, loadConfig, saveConfig, mergeConfig, publicConfig } = require('./src/backend/data.js');
@@ -191,6 +193,30 @@ function commandExists(cmd) {
   return false;
 }
 
+// Full path of a program on PATH, or ''.
+function linuxTool(cmd) {
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    const file = path.join(dir, cmd);
+    try {
+      const st = fs.statSync(file);
+      if (st.isFile() && (st.mode & 0o111)) return file;
+    } catch (_) {}
+  }
+  return '';
+}
+
+// A game's GameMode / MangoHud / environment settings (Edit → Launch &
+// tracking), as planLinuxSpawn takes them. Missing tools are skipped.
+function linuxExtras(g) {
+  const env = g && g.launchEnv && typeof g.launchEnv === 'object' ? g.launchEnv : null;
+  return {
+    gameMode: g && g.gameMode ? linuxTool('gamemoderun') : '',
+    mangoHud: !!(g && g.mangoHud),
+    extraEnv: env,
+  };
+}
+
 function linuxMounts() {
   try { return fs.readFileSync('/proc/mounts', 'utf-8'); } catch (e) { return ''; }
 }
@@ -350,18 +376,21 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
     }
     const detectedProton = typedProton || platform.findProton();
     const winePrefix = launchOpts.winePrefix ? launchPlan.expandHome(launchOpts.winePrefix, os.homedir()) : '';
+    // umu-launcher runs Proton the way Heroic and Lutris do, and brings its
+    // own Proton when none is installed
+    const umu = linuxTool('umu-run');
     const runner = platform.pickRunner(requestedRunner, {
       kind,
       hasWine: commandExists('wine'),
-      hasProton: !!detectedProton,
+      hasProton: !!detectedProton || !!umu,
       hasWinePrefix: !!winePrefix,
     });
 
     const effectiveProton = runner === 'proton' ? detectedProton : '';
-    if (runner === 'proton' && !effectiveProton) {
+    if (runner === 'proton' && !effectiveProton && !umu) {
       win && win.webContents.send('game:launch-error', {
         gameId,
-        error: 'No Proton build found.\n\nInstall Proton through Steam, or set a Proton path for this game in its settings.',
+        error: 'No Proton build found.\n\nInstall umu-launcher (it brings its own Proton), install Proton through Steam, or set a Proton path for this game in its settings.',
       });
       return;
     }
@@ -369,7 +398,7 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
     if (runner === 'unavailable') {
       win && win.webContents.send('game:launch-error', {
         gameId,
-        error: `${path.basename(pathToLaunch)} is a Windows executable and no runner is available.\n\nInstall Wine, or set a Proton path for this game in its settings.`,
+        error: `${path.basename(pathToLaunch)} is a Windows executable and no runner is available.\n\nInstall umu-launcher or Wine, or set a Proton path for this game in its settings.`,
       });
       return;
     }
@@ -398,6 +427,8 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
         env: process.env,
         home: os.homedir(),
         exists: fs.existsSync,
+        umu: runner === 'proton' ? umu : '',
+        ...linuxExtras(launchOpts),
       });
       if (plan.mkdir) { try { fs.mkdirSync(plan.mkdir, { recursive: true }); } catch (_) {} }
       const { cmd, argv, env } = plan;
@@ -941,7 +972,56 @@ function createWindow() {
     captureHotkeyOk,
     protonPath: process.platform === 'linux' ? platform.findProton() : '',
     protons: process.platform === 'linux' ? platform.findProtons() : [],
+    // Linux launch tools (Edit → Launch & tracking shows what is installed)
+    tools: process.platform === 'linux' ? {
+      umu: !!linuxTool('umu-run'), wine: !!linuxTool('wine'), winetricks: !!linuxTool('winetricks'),
+      gamemode: !!linuxTool('gamemoderun'), mangohud: !!linuxTool('mangohud'),
+    } : {},
   }));
+
+  // Linux: Wine settings, Winetricks or the folder of a game's prefix,
+  // opened exactly as the game runs (same Proton, prefix and umu)
+  ipcMain.handle('game:prefix-tool', async (_e, gameId, tool) => {
+    if (process.platform !== 'linux') return { ok: false };
+    const g = loadGames().find((x) => String(x.id) === String(gameId));
+    if (!g) return { ok: false, message: 'Save the game first, then try again.' };
+    const target = String(g.launchTarget || g.exePath || '');
+    const kind = target && fs.existsSync(target) ? platform.classifyExecutable(target) : 'pe';
+    const home = os.homedir();
+    const winePrefix = g.winePrefix ? launchPlan.expandHome(String(g.winePrefix), home) : '';
+    const umu = linuxTool('umu-run');
+    const typedProton = g.protonPath ? launchPlan.expandHome(String(g.protonPath), home) : '';
+    const protonPath = typedProton && fs.existsSync(typedProton) ? typedProton : platform.findProton();
+    const runner = platform.pickRunner(g.runner || 'auto', { kind, hasWine: commandExists('wine'), hasProton: !!protonPath || !!umu, hasWinePrefix: !!winePrefix });
+    if (runner !== 'proton' && runner !== 'wine') return { ok: false, message: 'This game runs directly, without Proton or Wine, so it has no prefix.' };
+    const o = {
+      kind: 'pe', runner, protonPath: runner === 'proton' ? protonPath : '', winePrefix,
+      steamClientRoot: runner === 'proton' ? platform.findSteamClientRoot() : '',
+      steamAppId: g.steamAppId || null, gameId: String(g.id), env: process.env, home, exists: fs.existsSync,
+      umu: runner === 'proton' ? umu : '',
+    };
+    if (tool === 'folder') {
+      const dir = runner === 'wine'
+        ? (winePrefix || path.join(home, '.wine'))
+        : (winePrefix ? launchPlan.compatDataFromPrefix(winePrefix)
+          : launchPlan.defaultCompatRoot(o, o.steamClientRoot || launchPlan.steamRootFor(o.protonPath, fs.existsSync), fs.existsSync));
+      if (!fs.existsSync(dir)) return { ok: false, message: 'There is no prefix yet: it is made the first time the game starts.' };
+      shell.openPath(dir);
+      return { ok: true };
+    }
+    if (tool === 'winetricks' && runner === 'wine' && !commandExists('winetricks')) return { ok: false, message: 'Winetricks isn’t installed.' };
+    const plan = launchPlan.planPrefixTool(tool, o);
+    if (!plan) return { ok: false, message: tool === 'winetricks' ? 'Winetricks for a Proton game needs umu-launcher.' : 'That tool isn’t available.' };
+    try {
+      if (plan.mkdir) fs.mkdirSync(plan.mkdir, { recursive: true });
+      const child = require('child_process').spawn(plan.cmd, plan.argv, { cwd: plan.cwd, env: plan.env, detached: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, message: err.message };
+    }
+  });
   ipcMain.handle('capture:update-hotkeys', () => registerCaptureShortcuts(loadConfig()));
   ipcMain.on('capture:open-folder', () => {
     const d = mediaDirPath();
@@ -1455,14 +1535,33 @@ function createWindow() {
   function protonHome(steamAppId, gameId) {
     if (process.platform !== 'linux') return null;
     const ss = require('./src/backend/save-steam.js');
-    const [pfx] = ss.protonPrefixes([steamAppId, gameId], saveLauncherDirs().libraries);
+    const [pfx] = linuxGamePrefixes({ ...(loadGames().find((x) => String(x.id) === String(gameId)) || {}), id: gameId, steamAppId });
     return pfx ? ss.prefixUser(pfx) : null;
+  }
+  // Linux: every Wine prefix a game can keep its saves in, its own first:
+  // the one set in Edit, the one GameVault gives it, then Steam's for its AppID
+  function linuxGamePrefixes(g) {
+    if (process.platform !== 'linux' || !g) return [];
+    const ss = require('./src/backend/save-steam.js');
+    const home = os.homedir();
+    const roots = [];
+    if (g.winePrefix) roots.push(launchPlan.expandHome(String(g.winePrefix), home));
+    if (g.id != null && g.id !== '') roots.push(launchPlan.gamePrefixRoot(g.id, process.env, home));
+    const out = [];
+    for (const r of roots) {
+      // a Wine prefix holds drive_c; a Proton one keeps it in pfx/
+      const pfx = [r, path.join(r, 'pfx')].find((c) => fs.existsSync(path.join(c, 'drive_c')));
+      if (pfx) out.push(pfx);
+    }
+    out.push(...ss.protonPrefixes([g.steamAppId, g.id], saveLauncherDirs().libraries));
+    return ss.dedupe(out);
   }
   ipcMain.handle('saves:find', (_, g) => accountReply(() => {
     let installDir = g && g.installDir;
     // a Steam game added by hand may have no folder: ask Steam where it is
     if ((!installDir || !fs.existsSync(installDir)) && g && g.steamAppId) installDir = resolveSteamInstallDir(g.steamAppId) || installDir;
-    return findSaveFolders({ name: g && g.name, steamAppId: g && g.steamAppId, id: g && g.id, installDir }, { documents: app.getPath('documents'), home: app.getPath('home'), ...saveLauncherDirs() });
+    const prefixes = process.platform === 'linux' && g ? linuxGamePrefixes({ ...(loadGames().find((x) => String(x.id) === String(g.id)) || {}), ...g }) : undefined;
+    return findSaveFolders({ name: g && g.name, steamAppId: g && g.steamAppId, id: g && g.id, installDir }, { documents: app.getPath('documents'), home: app.getPath('home'), ...saveLauncherDirs(), ...(prefixes ? { prefixes } : {}) });
   }));
   ipcMain.handle('saves:pick', async (_, current) => {
     const r = await dialog.showOpenDialog(win, { title: 'Choose the game’s save folder', defaultPath: current || app.getPath('documents'), properties: ['openDirectory'] });

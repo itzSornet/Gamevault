@@ -41,6 +41,8 @@ curl -fsSL https://itzsornet.github.io/Gamevault/install.sh | bash
 
 On Arch, CachyOS, EndeavourOS and Manjaro it adds the GameVault pacman repository and installs the package (it asks for your password for that). On any other distro it installs the AppImage for your user, with a menu entry, and needs no password. Either way GameVault offers updates itself: the AppImage replaces itself, and a pacman install downloads the new package and installs it after a password prompt (or run `sudo pacman -Syu`).
 
+Windows games (.exe) run through [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) when it's installed, the same Proton setup Heroic and Lutris use, with a prefix per game; otherwise through Proton or Wine directly. GameMode, MangoHud, environment variables, Wine settings and Winetricks are per game, in Edit → Launch & tracking.
+
 Prefer it by hand? Download **GameVault-&lt;version&gt;.AppImage** from the [latest release](https://github.com/itzSornet/Gamevault/releases/latest), make it executable and run it.
 
 Coming from GameVault 1.x? Install over it: your games, playtime, ratings and settings carry over.

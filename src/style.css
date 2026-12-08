@@ -6411,3 +6411,15 @@ html.is-tiling .win-controls [data-win="min"], html.is-tiling .win-controls [dat
 :root[data-palette='paper'] .card-rating:not([data-tier='peak']) { background: rgba(255, 255, 255, 0.9); }
 /* the same chip on every shelf tile */
 .shelf-tile .rate-chip { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(10, 11, 16, 0.74); }
+
+/* Edit → Launch & tracking, Linux: prefix tools and launch extras */
+.modal-card .ge-linux-run > .ge-prefix-tools:not([hidden]),
+.modal-card .ge-linux-run > .ge-extras { flex-direction: row; flex-wrap: wrap; gap: 8px; }
+.modal-card .ge-prefix-tools .btn-sm { height: 30px; padding: 0 12px; font-size: 12.5px; }
+.modal-card .ge-prefix-tools .btn-sm[hidden] { display: none; }
+.modal-card .ge-check { display: inline-flex; align-items: center; gap: 7px; margin-right: 14px; cursor: pointer; font-size: 13px; color: var(--text); }
+.modal-card .ge-check input { width: 15px; height: 15px; accent-color: var(--accent); margin: 0; }
+.modal-card .ge-check small { color: var(--text-mute); font-size: 11.5px; }
+.modal-card .ge-check small[hidden] { display: none; }
+.modal-card label.ge-check { text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 13px; color: var(--text); margin-bottom: 0; }
+.modal-card .adv-launch > #f-args { width: 100%; }
