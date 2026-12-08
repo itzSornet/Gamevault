@@ -20,11 +20,18 @@ Nothing reaches users while the release is a draft.
 Check the draft on GitHub, write the notes, publish. From then on Windows and
 AppImage copies offer the update.
 
-## 3. pacman repository on gh-pages (by hand, after publishing)
+## 3. pacman repository on gh-pages (automatic on publish)
 
-pacman installs (`/opt/gamevault`) can't replace themselves; the app tells the
-user to run `sudo pacman -Syu`, which reads the repository served from the
-`gh-pages` branch (`https://itzsornet.github.io/Gamevault/x86_64`).
+Publishing the release runs `.github/workflows/pacman-repo.yml`: it puts the
+release's package in the repository served from the `gh-pages` branch
+(`https://itzsornet.github.io/Gamevault/x86_64`) and refreshes `install.sh`
+(from `packaging/install.sh`) and the page there. pacman installs then update
+from inside GameVault (it downloads the package from the release, checks the
+sha256 GitHub lists for it, and installs it with `pkexec pacman -U`, or in a
+terminal when the desktop has no polkit agent), or with `sudo pacman -Syu`.
+
+To redo it for a tag: run the workflow by hand (Actions → Update the pacman
+repository → Run workflow), or locally:
 
 ```bash
 git worktree add ../gv-pages gh-pages

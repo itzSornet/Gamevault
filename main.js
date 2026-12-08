@@ -2112,6 +2112,10 @@ if (process.platform !== 'win32') {
   process.on('SIGTERM', () => {
     saveSessionsOnSystemEnd();
     app.quit();
+    // At shutdown the renderer gets SIGTERM too and is gone, and the normal
+    // quit can then wait forever (holding up the shutdown). The sessions are
+    // already on disk, so leave anyway after a few seconds.
+    setTimeout(() => app.exit(0), 8000).unref();
   });
 }
 

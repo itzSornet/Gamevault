@@ -41,15 +41,16 @@ cp --remove-destination gamevault.files.tar.zst gamevault.files
 rm -f gamevault.db.tar.zst gamevault.files.tar.zst gamevault.db.tar.zst.old gamevault.files.tar.zst.old
 
 cd "$pages"
-cp "$here/install.sh" install.sh
+cp "$here/../install.sh" install.sh
 sed -i -E \
   -e "s/GameVault-[0-9]+\.[0-9]+\.[0-9]+\.AppImage/GameVault-${ver}.AppImage/g" \
   -e "s#(<th>Version</th><td>)[^<]*#\1${ver}-1#" \
+  -e "s#install\.sh \| sudo bash#install.sh | bash#g" \
   index.html
 sed -i -E "s/[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-x86_64\.pkg/${ver}-1-x86_64.pkg/g" README.md
 
 git add -A x86_64 install.sh index.html README.md
-git commit -q -m "repo: gamevault ${ver}-1"
+git -c user.name="${GIT_NAME:-$(git config user.name || echo gamevault)}" -c user.email="${GIT_EMAIL:-$(git config user.email || echo gamevault@users.noreply.github.com)}" commit -q -m "repo: gamevault ${ver}-1"
 git log --stat -1
 echo
 echo "Committed on gh-pages (not pushed). Push with: git -C '$pages' push origin gh-pages"

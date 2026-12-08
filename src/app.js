@@ -9218,8 +9218,12 @@
       const want = u.status === 'ready' ? 'ready' : u.status === 'downloading' ? 'downloading' : 'offer';
       if (foot.dataset.mode === want) return;
       foot.dataset.mode = want;
+      // a pacman install puts the package in place now (it asks for a password), never on close
+      const pkg = u.info && u.info.pkg;
       foot.innerHTML = want === 'ready'
-        ? '<button type="button" class="btn btn-ghost" data-upd="close">When I close GameVault</button><button type="button" class="btn btn-primary" data-upd="restart">Restart now</button>'
+        ? (pkg
+          ? '<button type="button" class="btn btn-ghost" data-upd="later">Later</button><button type="button" class="btn btn-primary" data-upd="restart">Install and restart</button>'
+          : '<button type="button" class="btn btn-ghost" data-upd="close">When I close GameVault</button><button type="button" class="btn btn-primary" data-upd="restart">Restart now</button>')
         : want === 'downloading'
           ? '<button type="button" class="btn btn-ghost" data-upd="close">Hide</button><button type="button" class="btn btn-primary" disabled>Downloading…</button>'
           : `<button type="button" class="btn btn-ghost" data-upd="skip">Skip this version</button><button type="button" class="btn btn-ghost" data-upd="later">Later</button><button type="button" class="btn btn-primary" data-upd="go">${manual ? 'Copy the update command' : 'Update now'}</button>`;
@@ -9259,7 +9263,7 @@
       if (act === 'close') { closeModal(); if (u.status === 'ready') toast('The update installs when you close GameVault', 'ok'); return; }
       if (act === 'later') { closeModal(); if (api.snoozeUpdate) await api.snoozeUpdate(u.info.version, 24).catch(() => {}); toast('GameVault will remind you tomorrow', 'ok'); return; }
       if (act === 'skip') { closeModal(); if (api.skipUpdate) await api.skipUpdate(u.info.version).catch(() => {}); toast(`Version ${u.info.version} skipped. Check now in Settings → About still finds it.`, 'ok'); return; }
-      if (act === 'restart') { if (api.installUpdate) api.installUpdate(); return; }
+      if (act === 'restart') { installNow(); return; }
       if (act === 'go') {
         if (u.info.manual) {
           const cmd = u.info.installCommand || 'sudo pacman -Syu';
@@ -9274,6 +9278,13 @@
         refreshRow();
         if (api.downloadUpdate) api.downloadUpdate();
       }
+    }
+
+    // pacman installs answer with a message (password prompt closed, no terminal…)
+    async function installNow() {
+      if (!api.installUpdate) return;
+      const r = await api.installUpdate().catch(() => null);
+      if (r && r.message) toast(r.message, r.ok ? 'ok' : 'error');
     }
 
     // a dialog never pops up over a game, the welcome or another dialog: a toast says so instead
@@ -9332,7 +9343,7 @@
         updateState.status = 'ready';
         refreshRow();
         if (card && card.isConnected) paintCard();
-        else toast('The update is ready', 'ok', [{ label: 'Restart now', run: () => api.installUpdate && api.installUpdate() }]);
+        else toast('The update is ready', 'ok', [{ label: updateState.info && updateState.info.pkg ? 'Install and restart' : 'Restart now', run: installNow }]);
       });
       if (state.config.updateCheck !== false) setTimeout(() => check({ manual: false }), 8000);
     }

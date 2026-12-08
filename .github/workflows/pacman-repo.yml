@@ -1,0 +1,58 @@
+# Publishing a release puts its pacman package in the repository on gh-pages
+# (https://itzsornet.github.io/Gamevault/x86_64), so `sudo pacman -Syu` and the
+# install script get it without anyone doing it by hand. Drafts never trigger
+# this: only "published".
+name: Update the pacman repository
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to put in the repository (e.g. v2.1.0)'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pacman-repo
+  cancel-in-progress: false
+
+jobs:
+  repo:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed git
+
+      - name: Checkout the packaging scripts
+        uses: actions/checkout@v4
+        with:
+          path: src
+
+      - name: Checkout gh-pages
+        uses: actions/checkout@v4
+        with:
+          ref: gh-pages
+          path: pages
+
+      - name: Put the release's package in the repository
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          GIT_NAME: github-actions[bot]
+          GIT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/pages"
+          ver="${TAG#v}"
+          # a release without a pacman package (Windows-only) leaves the repo as it is
+          if ! curl -fsIL -o /dev/null "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/gamevault-${ver}-1-x86_64.pkg.tar.zst"; then
+            echo "::notice::${TAG} has no pacman package; the repository stays as it is."
+            exit 0
+          fi
+          src/packaging/pacman/update-repo.sh "$ver" pages
+
+      - name: Push
+        run: git -C pages push origin gh-pages

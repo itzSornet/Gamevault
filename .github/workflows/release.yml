@@ -3,9 +3,9 @@
 #   Windows  the Setup .exe (+ blockmap), latest.yml                    update feed for Windows
 #   Linux    GameVault-<ver>.AppImage, latest-linux.yml               update feed for AppImages
 #            gamevault-<ver>-1-x86_64.pkg.tar.zst, PKGBUILD           pacman package and its recipe
-# Nothing reaches users until the draft is published by hand. The pacman
-# repository on gh-pages and the AUR are updated after that, by hand
-# (packaging/README.md).
+# Nothing reaches users until the draft is published by hand. Publishing
+# updates the pacman repository on gh-pages (pacman-repo.yml); the AUR is
+# updated by hand (packaging/README.md).
 name: Build & Release GameVault
 
 on:
