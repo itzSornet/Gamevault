@@ -338,10 +338,18 @@ const GENERIC_PROCESS_NAMES = new Set([
   'msiexec.exe', 'steam.exe', 'steamwebhelper.exe', 'steamservice.exe',
   'crashpad_handler.exe', 'cefsharp.browsersubprocess.exe', 'qtwebengineprocess.exe',
   'notepad.exe', 'wscript.exe', 'cscript.exe',
+  // Linux runtimes and the wrappers Steam, Proton and Wine run games through
+  'wine', 'wine64', 'wineserver', 'wine-preloader', 'wine64-preloader', 'reaper',
+  'steam-launch-wrapper', 'gamescope', 'gamemoderun', 'python', 'python3', 'java',
+  'sh', 'bash', 'dash', 'env', 'node',
 ]);
+// name prefixes for runtimes that come in many versions/builds
+const GENERIC_PROCESS_PREFIXES = ['pressure-vessel', 'steam-runtime', 'srt-bwrap', 'python3.'];
 
 function isGenericProcessName(name) {
-  return GENERIC_PROCESS_NAMES.has(String(name || '').toLowerCase());
+  const n = String(name || '').trim().toLowerCase();
+  if (GENERIC_PROCESS_NAMES.has(n)) return true;
+  return GENERIC_PROCESS_PREFIXES.some((p) => n.startsWith(p));
 }
 
 // Processes GameVault must never treat as a game, and never kill. Killing
@@ -412,7 +420,7 @@ function isSharedSystemDir(dir) {
     ].filter(Boolean).map(norm);
     return exact.includes(nd);
   }
-  if (nd === '/') return true;
+  if (nd === '' || nd === '/') return true; // norm() turns '/' into ''
   if (['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/boot', '/proc', '/sys', '/dev', '/run'].some((s) => nd === s || nd.startsWith(s + '/'))) return true;
   const home = os.homedir();
   return [home, '/opt', '/usr/local', '/home', home && path.join(home, 'Desktop'), home && path.join(home, 'Downloads')]
@@ -596,13 +604,24 @@ function readLinuxProcesses() {
 
 // proc: { comm, exeBase, cmdTokens: string[] }
 // names: lower-case executable basenames that belong to the game
+//
+// A process is the game when its executable (exe link or comm) is the game,
+// or when argv[0] names it: Wine/Proton run Game.exe as wine64-preloader with
+// argv[0] = "Z:\...\Game.exe". Later arguments never count — wrappers such
+// as `proton run Game.exe` or Steam's reaper only carry the game's path there.
 function matchesGameProcess(proc, names) {
   if (!proc || !names || !names.length) return false;
-  const wanted = new Set(names.map(n => String(n).toLowerCase()));
-  if (proc.comm && wanted.has(String(proc.comm).toLowerCase())) return true;
+  const wanted = new Set(names.map(n => String(n).toLowerCase()).filter(Boolean));
+  const comm = String(proc.comm || '').toLowerCase();
+  if (comm && wanted.has(comm)) return true;
+  // the kernel cuts comm to 15 characters ("cyberpunk2077.e")
+  if (comm.length === 15) {
+    for (const n of wanted) if (n.length > 15 && n.startsWith(comm)) return true;
+  }
   if (proc.exeBase && wanted.has(String(proc.exeBase).toLowerCase())) return true;
-  for (const tok of proc.cmdTokens || []) {
-    const base = String(tok).split(/[\\/]/).pop().toLowerCase();
+  const argv0 = proc.cmdTokens && proc.cmdTokens[0];
+  if (argv0) {
+    const base = String(argv0).split(/[\\/]/).pop().toLowerCase();
     if (wanted.has(base)) return true;
   }
   return false;

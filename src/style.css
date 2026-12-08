@@ -6372,3 +6372,42 @@ html:is([data-ui-motion='reduced'], [data-ui-motion='off']) :is(.wel-body, .wel-
 .upd-progress[hidden] { display: none; }
 .upd-bar { flex: 1; height: 6px; border-radius: 99px; background: rgba(var(--ink-rgb), 0.1); overflow: hidden; }
 .upd-bar i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--accent); transition: width 200ms var(--ease); }
+
+/* Linux tiling compositors (Hyprland, Sway, ...): they size and place the
+   window, so only Close is offered. html.is-tiling is set on Linux only
+   (window-policy.js), never on Windows. Covers the welcome screen's copy too. */
+html.is-tiling #win-min, html.is-tiling #win-max,
+html.is-tiling .win-controls [data-win="min"], html.is-tiling .win-controls [data-win="max"] { display: none !important; }
+
+/* Linux only: windows narrower than Windows ever allows (tiled side by side
+   on Hyprland/Sway). html.is-linux is never set on Windows, and on Windows the
+   window can't be this narrow anyway (900 px minimum). */
+@media (max-width: 600px) {
+  html.is-linux:not(.is-bigpicture) #btn-add { font-size: 0; gap: 0; padding-left: 10px; padding-right: 10px; }
+  html.is-linux:not(.is-bigpicture) #btn-add svg { margin: 0; }
+  html.is-linux:not(.is-bigpicture) .shelf-poster { display: none !important; }
+  html.is-linux:not(.is-bigpicture) .shelf-content { right: 24px; }
+}
+@media (max-width: 480px) {
+  html.is-linux:not(.is-bigpicture) #filter-title { display: none; }
+  html.is-linux:not(.is-bigpicture) .shelf-content { left: 16px; right: 16px; bottom: 20px; }
+}
+
+/* Per-card chips draw no blur behind themselves. Each blurred chip is its own
+   GPU layer: three per card meant ~70 for a 24-game Cards view, and on a big
+   window (1440p, maximized) the GPU ran out of tile memory, so covers stopped
+   drawing (only the chips showed) and resizing stuttered. A slightly darker
+   fill keeps them legible on any cover. */
+#grid .card-status, #grid .card-rating, .card-rating, #grid .card-play, .wl-card-acts {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+#grid .card-status, #grid .card-rating, .card-rating { background: rgba(10, 11, 16, 0.74); }
+#grid .card-play { background: rgba(10, 11, 16, 0.78); }
+.wl-card-acts { background: rgba(10, 10, 14, 0.78); }
+:root[data-palette='paper'] #grid .card-status { background: rgba(255, 255, 255, 0.88); }
+#grid .card-rating.peak-strap.peak-strap, .card-rating.peak-strap.peak-strap { background: none; }
+:root[data-palette='paper'] #grid .card-rating:not([data-tier='peak']),
+:root[data-palette='paper'] .card-rating:not([data-tier='peak']) { background: rgba(255, 255, 255, 0.9); }
+/* the same chip on every shelf tile */
+.shelf-tile .rate-chip { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(10, 11, 16, 0.74); }

@@ -11,9 +11,11 @@ const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
 const platform = require('./src/backend/platform.js');
+const LinuxProcs = require('./src/backend/linux-procs.js');
 const launchPlan = require('./src/backend/launch-plan.js');
 const os = require('os');
 const linuxRuntime = require('./src/backend/linux-runtime.js');
+const windowPolicy = require('./src/backend/window-policy.js');
 
 const { DATA_PATH, loadGames, saveGames, lastLoadIssue, cacheImage, cacheGameImages, normalizeLegacyFileUrl, loadConfig, saveConfig, mergeConfig, publicConfig } = require('./src/backend/data.js');
 const { resolveSteamInstallDir, findMainExe } = require('./src/backend/scanner.js');
@@ -72,10 +74,12 @@ function patchGame(gameId, patch) {
 
 // Windows signing out, restarting or shutting down: Electron sends no
 // before-quit then, and the process is ended right after the window's
-// session-end event. Running sessions (and one in its wait after the game
-// closed) are ended and written here, at once, so they are not lost. They are
-// kept too, so a save the window still sends can't drop them.
-let windowsEndingSessions = null;
+// session-end event. On Linux, logind announces a shutdown (powerMonitor
+// 'shutdown') and systemd then sends SIGTERM to every process of the session,
+// the renderer included. Either way, running sessions (and one in its wait
+// after the game closed) are ended and written here, at once, so they are not
+// lost. They are kept too, so a save the window still sends can't drop them.
+let systemEndingSessions = null;
 function addEndedSessions(games, ended) {
   let changed = false;
   for (const e of ended || []) {
@@ -92,15 +96,15 @@ function addEndedSessions(games, ended) {
   }
   return changed;
 }
-function saveSessionsOnWindowsEnd() {
-  if (windowsEndingSessions) return;
+function saveSessionsOnSystemEnd() {
+  if (systemEndingSessions) return;
   forceQuit = true;
   if (bgPollInterval) { clearInterval(bgPollInterval); bgPollInterval = null; }
-  windowsEndingSessions = stopAllTracking().filter((e) => !e.discarded && e.sessionHours > 0);
-  if (!windowsEndingSessions.length) return;
+  systemEndingSessions = stopAllTracking().filter((e) => !e.discarded && e.sessionHours > 0);
+  if (!systemEndingSessions.length) return;
   try {
     const games = loadGames();
-    if (addEndedSessions(games, windowsEndingSessions)) saveGames(games);
+    if (addEndedSessions(games, systemEndingSessions)) saveGames(games);
   } catch (err) {
     console.warn('[games] could not save sessions at sign-out:', err && err.message);
   }
@@ -222,6 +226,8 @@ function stepAsideForGame() {
   if (mode !== 'minimize' && mode !== 'tray') return;
   steppedAside = true;
   if (mode === 'tray' && tray) win.hide();
+  // tiling compositors (Hyprland, Sway, ...) have no minimize: use the tray
+  else if (windowPolicy.isTilingWM() && tray) win.hide();
   else win.minimize();
 }
 function comeBackAfterGame() {
@@ -572,25 +578,33 @@ function startBgPoll() {
       // The process that means "playing" is trackExe when set, else exePath;
       // games set to "don't track" and launcher executables never qualify.
       const watchExe = (g) => (g.trackExe || g.exePath || '');
-      const candidates = loadGames().filter(g => g.status === 'Playing' && g.trackMode !== 'none' && g.trackMode !== 'steam'
-        && !trackedProcesses[String(g.id)] && platform.isFilesystemPath(watchExe(g))
+      // On Linux a Steam game also counts when Steam's reaper runs its AppId
+      // (the same signal tracking uses), whatever its exe is.
+      const linux = process.platform === 'linux';
+      const byExe = (g) => g.trackMode !== 'steam' && platform.isFilesystemPath(watchExe(g))
         && !/\.(lnk|url)$/i.test(watchExe(g))
-        && !platform.isLauncherProcessName(path.basename(watchExe(g))));
+        && !platform.isLauncherProcessName(path.basename(watchExe(g)));
+      const bySteam = (g) => linux && !!g.steamAppId && (g.trackMode || 'auto') !== 'exe';
+      const candidates = loadGames().filter(g => g.status === 'Playing' && g.trackMode !== 'none'
+        && !trackedProcesses[String(g.id)] && (byExe(g) || bySteam(g)));
       if (!candidates.length) return;
       let isRunningName;
+      let steamIds = new Set();
       if (process.platform === 'win32') {
         const snapshot = await platform.listWindowsProcesses();
         if (!snapshot) return;
         isRunningName = (name) => platform.pidsForNames(snapshot, [name]).length > 0;
       } else {
-        const procs = platform.readLinuxProcesses();
+        const procs = await LinuxProcs.readLinuxProcessesAsync();
         isRunningName = (name) => procs.some((p) => platform.matchesGameProcess(p, [name]));
+        steamIds = LinuxProcs.reaperAppIds(procs);
       }
       candidates.forEach(g => {
         const gameId = String(g.id);
         if (trackedProcesses[gameId]) return; // already tracked
         // Exact executable name; never walk the install dir here.
-        const isRunning = isRunningName(path.basename(watchExe(g)).toLowerCase());
+        const isRunning = (byExe(g) && isRunningName(path.basename(watchExe(g)).toLowerCase()))
+          || (bySteam(g) && steamIds.has(String(g.steamAppId)));
         if (isRunning) {
           configureTracking(gameId, g);
           startTracking(gameId, g.exePath || watchExe(g), g.installDir, g.steamAppId);
@@ -698,8 +712,9 @@ function createWindow() {
     ...(backgroundMode ? { x: -12000, y: -12000, focusable: false, skipTaskbar: true } : {}),
     width: Number(process.env.GV_W || 1200),
     height: Number(process.env.GV_H || 760),
-    minWidth: 900,
-    minHeight: 580,
+    // 900 x 580 on Windows (unchanged); smaller on Linux, where tiling
+    // compositors pick the size (src/backend/window-policy.js)
+    ...windowPolicy.windowLimits(),
     // Frameless: the renderer draws its own minimize / maximize / close buttons
     // (see .win-controls in index.html) and the top bar is the drag handle.
     frame: false,
@@ -747,9 +762,9 @@ function createWindow() {
     }
   });
 
-  // Windows is signing out, restarting or shutting down (see saveSessionsOnWindowsEnd)
+  // Windows is signing out, restarting or shutting down (see saveSessionsOnSystemEnd)
   win.on('session-end', () => {
-    saveSessionsOnWindowsEnd();
+    saveSessionsOnSystemEnd();
     try { if (!win.isDestroyed()) win.webContents.send('app:flush'); } catch (_) {}
   });
 
@@ -920,6 +935,8 @@ function createWindow() {
   ipcMain.handle('app:platform-info', () => ({
     platform: process.platform,
     wayland: platform.isWayland(),
+    tiling: windowPolicy.isTilingWM(),
+    captionButtons: windowPolicy.captionButtons(),
     globalHotkeysSupported: !platform.isWayland(),
     captureHotkeyOk,
     protonPath: process.platform === 'linux' ? platform.findProton() : '',
@@ -1055,7 +1072,7 @@ function createWindow() {
     // afterwards (a slow image host must never hold up, or lose, a save made
     // just before quitting)
     return enqueueGamesWrite(() => {
-      if (windowsEndingSessions) addEndedSessions(games, windowsEndingSessions);
+      if (systemEndingSessions) addEndedSessions(games, systemEndingSessions);
       saveGames(games);
       refreshTray();
       cacheImagesAfterSave(games);
@@ -1188,7 +1205,11 @@ function createWindow() {
         const snap = await platform.listWindowsProcesses();
         names = snap && snap.byName ? [...snap.byName.keys()] : [];
       } else {
-        names = platform.readLinuxProcesses().map((p) => p.exeBase || p.comm).filter(Boolean);
+        // a Wine/Proton game runs as wine64-preloader with argv[0] = Game.exe
+        names = (await LinuxProcs.readLinuxProcessesAsync()).map((p) => {
+          const argv0 = String((p.cmdTokens && p.cmdTokens[0]) || '').split(/[\\/]/).pop();
+          return /\.exe$/i.test(argv0) ? argv0 : (p.exeBase || p.comm);
+        }).filter(Boolean);
       }
       const inFolder = new Set(installDir && path.isAbsolute(String(installDir))
         ? await platform.listLaunchableNamesAsync(String(installDir), { maxDepth: 4, limit: 3000 }).catch(() => [])
@@ -1971,6 +1992,15 @@ app.whenReady().then(() => {
   try { createTray(); } catch (err) { console.warn('tray:', err && err.message); }
   try { setAfkMinutes(loadConfig().afkMinutes); } catch (_) {}
   onSessionEnd(() => comeBackAfterGame());
+  if (process.platform === 'linux') {
+    // logind: reboot / power-off about to happen (Electron holds a delay lock)
+    try {
+      require('electron').powerMonitor.on('shutdown', () => {
+        saveSessionsOnSystemEnd();
+        try { if (win && !win.isDestroyed()) win.webContents.send('app:flush'); } catch (_) {}
+      });
+    } catch (err) { console.warn('powerMonitor:', err && err.message); }
+  }
   const cfg = loadConfig();
   Capture.setup({
     mediaDir: () => path.join(path.dirname(DATA_PATH), 'data_media'),
@@ -2074,6 +2104,16 @@ app.on('before-quit', (e) => {
   ipcMain.on('app:flushed', onFlushed);
   try { win.webContents.send('app:flush'); } catch (_) { finish(); }
 });
+
+// SIGTERM (systemd ending the session, `kill`): save running sessions at once,
+// then quit the normal way. A handler here replaces Electron's own, which
+// would quit without them.
+if (process.platform !== 'win32') {
+  process.on('SIGTERM', () => {
+    saveSessionsOnSystemEnd();
+    app.quit();
+  });
+}
 
 app.on('activate', () => {
   if (win) win.show();

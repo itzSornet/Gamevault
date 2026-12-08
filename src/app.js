@@ -31,6 +31,18 @@
     document.documentElement.classList.toggle('is-maximized', max);
   };
   if (api.onMaximizedChange) api.onMaximizedChange(applyMaximized);
+  // Linux: tag the page so CSS can fit small and tiled windows, and drop the
+  // caption buttons a tiling compositor (Hyprland, Sway, ...) has no use for.
+  // Windows never gets these classes.
+  if (api.getPlatformInfo) Promise.resolve().then(() => api.getPlatformInfo()).then((info) => {
+    if (!info || info.platform !== 'linux') return;
+    const root = document.documentElement;
+    root.classList.add('is-linux');
+    root.classList.toggle('is-tiling', !!info.tiling);
+    const cb = info.captionButtons || {};
+    if (cb.minimize === false) { const b = document.getElementById('win-min'); if (b) b.hidden = true; }
+    if (cb.maximize === false) { const b = document.getElementById('win-max'); if (b) b.hidden = true; }
+  }).catch(() => {});
   if (api.isMaximized) Promise.resolve().then(() => api.isMaximized()).then(applyMaximized).catch(() => {});
 
   const state = {
