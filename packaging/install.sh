@@ -111,7 +111,15 @@ install_appimage() {
   if [ -f "$tmp/squashfs-root/usr/share/icons/hicolor/0x0/apps/gamevault.png" ]; then
     as_user install -m 644 "$tmp/squashfs-root/usr/share/icons/hicolor/0x0/apps/gamevault.png" "$icons/gamevault.png"
   fi
-  as_user ln -sf "$dir/GameVault.AppImage" "$bin/gamevault"
+  # A wrapper, not a symlink: `gamevault --screenshot` from a Wayland compositor
+  # keybind must carry --ozone-platform-hint=auto itself, or the first launch
+  # starts under XWayland.
+  as_user rm -f "$bin/gamevault"
+  as_user tee "$bin/gamevault" >/dev/null <<EOF
+#!/bin/sh
+exec "$dir/GameVault.AppImage" --ozone-platform-hint=auto "\$@"
+EOF
+  as_user chmod 755 "$bin/gamevault"
   # a fixed file name: the AppImage updates itself in place, the entry stays valid
   as_user tee "$apps/gamevault.desktop" >/dev/null <<EOF
 [Desktop Entry]

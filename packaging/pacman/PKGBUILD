@@ -62,9 +62,11 @@ package() {
   chmod -R a+rX "${pkgdir}/opt/gamevault"
   chmod 755 "${pkgdir}/opt/gamevault"
 
-  # Executable on PATH
+  # Executable on PATH: a wrapper, so `gamevault --screenshot` from a Wayland
+  # compositor keybind carries the native-Wayland flag itself.
   install -dm755 "${pkgdir}/usr/bin"
-  ln -sf /opt/gamevault/gamevault "${pkgdir}/usr/bin/gamevault"
+  printf '#!/bin/sh\nexec /opt/gamevault/gamevault --ozone-platform-hint=auto "$@"\n' > "${pkgdir}/usr/bin/gamevault"
+  chmod 755 "${pkgdir}/usr/bin/gamevault"
 
   # Desktop entry
   install -Dm644 "${srcdir}/gamevault.desktop" \

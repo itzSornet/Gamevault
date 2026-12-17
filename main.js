@@ -41,6 +41,7 @@ const Finder = require('./src/backend/capture-finder.js');
 
 let win = null;
 let tray = null;
+let trayUsable = true;   // Linux: false when the session has no tray host (or Tray threw)
 let forceQuit = false;
 let bgPollInterval = null;
 
@@ -155,6 +156,9 @@ function sendLaunchError(gameId, error, extra) {
 
 // CLI flags (used by autostart and compositor keybinds on Wayland)
 const cliArgs = platform.parseCliArgs(process.argv);
+const launchMode = process.platform === 'linux'
+  ? linuxRuntime.linuxLaunchMode(process.platform, cliArgs)
+  : { hidden: false, capture: '' };
 
 // A second launch must never create a second library window.
 // It hands its flags to the running instance instead.
@@ -251,9 +255,11 @@ function stepAsideForGame() {
   const mode = loadConfig().onGameStart;
   if (mode !== 'minimize' && mode !== 'tray') return;
   steppedAside = true;
-  if (mode === 'tray' && tray) win.hide();
+  const canHide = !!tray && trayUsable;
+  if (mode === 'tray' && canHide) win.hide();
   // tiling compositors (Hyprland, Sway, ...) have no minimize: use the tray
-  else if (windowPolicy.isTilingWM() && tray) win.hide();
+  else if (windowPolicy.isTilingWM() && canHide) win.hide();
+  else if (windowPolicy.isTilingWM() && !canHide) return; // no tray to bring it back
   else win.minimize();
 }
 function comeBackAfterGame() {
@@ -749,7 +755,7 @@ function createWindow() {
     // Frameless: the renderer draws its own minimize / maximize / close buttons
     // (see .win-controls in index.html) and the top bar is the drag handle.
     frame: false,
-    show: !backgroundMode,
+    show: !backgroundMode && !launchMode.hidden,
     backgroundColor: '#07080c',
     icon: path.join(__dirname, 'src', platform.iconFile()),
     webPreferences: {
@@ -784,10 +790,17 @@ function createWindow() {
     if (level >= 2) console.log('[renderer]', message);
   });
 
-  // Close to tray instead of quitting
+  // Close to tray instead of quitting. On Linux the window manager's close
+  // (Alt+F4, Super+Q) must honour the same Quit/Hide choice as our close
+  // button, and must never hide without a tray icon to bring it back.
   win.on('close', (e) => {
     if (!forceQuit) {
       e.preventDefault();
+      if (platform.isLinux() && linuxRuntime.linuxCloseAction({ closeToTray: loadConfig().closeToTray !== false, tray: !!tray && trayUsable }) === 'quit') {
+        forceQuit = true;
+        app.quit();
+        return;
+      }
       win.hide();
       refreshTray();
     }
@@ -824,7 +837,10 @@ function createWindow() {
   // Settings → General: the close button hides to the tray (default) or quits.
   ipcMain.on('win-close', () => {
     if (!win) return;
-    if (loadConfig().closeToTray === false) { forceQuit = true; app.quit(); return; }
+    const action = platform.isLinux()
+      ? linuxRuntime.linuxCloseAction({ closeToTray: loadConfig().closeToTray !== false, tray: !!tray && trayUsable })
+      : (loadConfig().closeToTray === false ? 'quit' : 'hide');
+    if (action === 'quit') { forceQuit = true; app.quit(); return; }
     win.hide();
   });
   // Crop an image to the box of its visible (alpha > 12) pixels, with a hair
@@ -2088,7 +2104,12 @@ app.whenReady().then(() => {
   if (process.platform === 'linux' && app.isPackaged && fs.existsSync(autostartFilePath())) setLinuxAutostart(true);
   createWindow();
   // a tray failure must not stop the rest of start-up (hotkeys, image cache)
-  try { createTray(); } catch (err) { console.warn('tray:', err && err.message); }
+  if (process.platform === 'linux') {
+    trayUsable = linuxRuntime.trayHostAvailable(require('child_process').execFileSync);
+  }
+  if (trayUsable) {
+    try { createTray(); } catch (err) { tray = null; trayUsable = false; console.warn('tray:', err && err.message); }
+  }
   try { setAfkMinutes(loadConfig().afkMinutes); } catch (_) {}
   onSessionEnd(() => comeBackAfterGame());
   if (process.platform === 'linux') {
@@ -2123,8 +2144,15 @@ app.whenReady().then(() => {
     onChange: () => { if (win && !win.isDestroyed()) win.webContents.send('capture:changed'); },
   });
 
-  // Autostart launches hidden
-  if (cliArgs.hidden && win) win.hide();
+  // Autostart launches hidden (the window was created hidden on Linux, so it
+  // never flashes); older Windows flags keep the old hide-after-start path.
+  if (cliArgs.hidden && win && !launchMode.hidden) win.hide();
+
+  // Compositor keybind started GameVault: run the requested capture now that
+  // Capture.setup() is wired. The hidden window stays alive so a later
+  // --record reaches this instance through the single-instance lock.
+  if (launchMode.capture === 'screenshot') Capture.screenshot();
+  else if (launchMode.capture === 'record') Capture.toggleRecording();
 
   const { session } = require('electron');
   session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {

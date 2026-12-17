@@ -6382,15 +6382,26 @@ html.is-tiling .win-controls [data-win="min"], html.is-tiling .win-controls [dat
 /* Linux only: windows narrower than Windows ever allows (tiled side by side
    on Hyprland/Sway). html.is-linux is never set on Windows, and on Windows the
    window can't be this narrow anyway (900 px minimum). */
+/* Keep search in the middle grid column. When #filter-title hides below 480 px
+   the old auto-placement put the empty .slot in column 1, so the search pill
+   collapsed to ~2 px and vanished instead of taking the free space. */
+html.is-linux:not(.is-bigpicture) .topbar > .slot { grid-column: 2; }
+html.is-linux:not(.is-bigpicture) .topbar > .top-actions { grid-column: 3; }
 @media (max-width: 600px) {
   html.is-linux:not(.is-bigpicture) #btn-add { font-size: 0; gap: 0; padding-left: 10px; padding-right: 10px; }
   html.is-linux:not(.is-bigpicture) #btn-add svg { margin: 0; }
+  /* Big Picture stays on F11; dropping its button leaves room for search */
+  html.is-linux:not(.is-bigpicture) #btn-bigpicture { display: none !important; }
   html.is-linux:not(.is-bigpicture) .shelf-poster { display: none !important; }
   html.is-linux:not(.is-bigpicture) .shelf-content { right: 24px; }
 }
 @media (max-width: 480px) {
   html.is-linux:not(.is-bigpicture) #filter-title { display: none; }
   html.is-linux:not(.is-bigpicture) .shelf-content { left: 16px; right: 16px; bottom: 20px; }
+}
+@media (max-width: 400px) {
+  /* still keep a usable icon-only search at the 360 px tiling minimum */
+  html.is-linux:not(.is-bigpicture) #btn-view { display: none !important; }
 }
 
 /* Per-card chips draw no blur behind themselves. Each blurred chip is its own

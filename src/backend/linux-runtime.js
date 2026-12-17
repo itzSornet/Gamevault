@@ -30,4 +30,47 @@ function selfCommand(env = process.env, exePath = '') {
 // on X11 it does nothing.
 const LAUNCH_ARGS = ['--ozone-platform-hint=auto'];
 
-module.exports = { passwordStoreSwitch, selfCommand, LAUNCH_ARGS };
+// Linux-only startup flags. Compositor keybinds on Wayland run
+// `gamevault --screenshot` / `--record`; when GameVault was not already
+// running these arrived on the first launch and were ignored, opening the
+// window instead. They must also start hidden: a compositor hotkey should
+// never flash the library over the game. autostart's --hidden gets the same
+// no-flash path. Windows keeps its existing startup behaviour.
+function linuxLaunchMode(platformName, flags = {}) {
+  if (platformName !== 'linux') return { hidden: false, capture: '' };
+  const capture = flags.screenshot ? 'screenshot' : flags.record ? 'record' : '';
+  return { hidden: !!(flags.hidden || capture), capture };
+}
+
+// Linux close button / compositor close (Alt+F4, Super+Q): "Hide to tray"
+// means hide, "Quit" means quit, and hide is only safe when a tray icon
+// really exists. Hiding without one leaves GameVault running with no way
+// back, which is easy to hit on tiling Wayland desktops.
+function linuxCloseAction({ closeToTray = true, tray = false } = {}) {
+  return closeToTray !== false && !!tray ? 'hide' : 'quit';
+}
+
+// On Linux an Electron Tray icon is only shown when the session has a
+// StatusNotifier host (KDE, XFCE, Hyprland/Sway bars with a tray module, or
+// GNOME with the AppIndicator extension). Without one the Tray object still
+// constructs but nothing appears on screen. Ask D-Bus; if gdbus is missing or
+// the call fails, assume the tray works so we never change behaviour blindly.
+function trayHostAvailable(execFileSync) {
+  try {
+    const out = String(execFileSync('gdbus', [
+      'call', '--session', '--dest', 'org.freedesktop.DBus',
+      '--object-path', '/org/freedesktop/DBus',
+      '--method', 'org.freedesktop.DBus.NameHasOwner',
+      'org.kde.StatusNotifierWatcher',
+    ], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }) || '');
+    if (/\(\s*false\s*,?\s*\)/.test(out)) return false;
+    return true;
+  } catch (_) {
+    return true;
+  }
+}
+
+module.exports = {
+  passwordStoreSwitch, selfCommand, LAUNCH_ARGS,
+  linuxLaunchMode, linuxCloseAction, trayHostAvailable,
+};
