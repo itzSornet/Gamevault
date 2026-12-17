@@ -5,7 +5,7 @@
 
   <p>
     <a href="https://github.com/itzSornet/Gamevault/releases/latest"><img src="https://img.shields.io/github/v/release/itzSornet/Gamevault?style=flat-square" alt="Latest release" /></a>
-    <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform: Windows" />
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue?style=flat-square" alt="Platforms: Windows and Linux" />
     <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License: MIT" />
   </p>
 
@@ -31,19 +31,30 @@
 
 ## Install
 
-**Windows 10 and 11:** download **GameVault Setup** from the [latest release](https://github.com/itzSornet/Gamevault/releases/latest) and run it. GameVault updates itself after that.
+Download the installer for your platform from the [latest release](https://github.com/itzSornet/Gamevault/releases/latest).
 
-**Any Linux, one command:**
+### Windows 10 and 11
+
+Download and run the **GameVault Setup** `.exe`. GameVault handles updates after installation.
+
+### Linux (x86-64)
+
+**Arch, CachyOS, EndeavourOS and Manjaro.** Download the `.pkg.tar.zst` and run `sudo pacman -U` with the downloaded file. For example, from the download folder:
 
 ```bash
-curl -fsSL https://itzsornet.github.io/Gamevault/install.sh | bash
+sudo pacman -U ./gamevault-2.1.0-1-x86_64.pkg.tar.zst
 ```
 
-On Arch, CachyOS, EndeavourOS and Manjaro it adds the GameVault pacman repository and installs the package (it asks for your password for that). On any other distro it installs the AppImage for your user, with a menu entry, and needs no password. Either way GameVault offers updates itself: the AppImage replaces itself, and a pacman install downloads the new package and installs it after a password prompt (or run `sudo pacman -Syu`).
+**Other distros.** Download the `.AppImage`, make it executable, and run it. For example:
 
-Windows games (.exe) run through [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher) when it's installed, the same Proton setup Heroic and Lutris use, with a prefix per game; otherwise through Proton or Wine directly. GameMode, MangoHud, environment variables, Wine settings and Winetricks are per game, in Edit → Launch & tracking.
+```bash
+chmod +x GameVault-2.1.0.AppImage
+./GameVault-2.1.0.AppImage
+```
 
-Prefer it by hand? Download **GameVault-&lt;version&gt;.AppImage** from the [latest release](https://github.com/itzSornet/Gamevault/releases/latest), make it executable and run it.
+Use the filename for the version you downloaded. Both Linux builds offer updates from within GameVault. The pacman build asks for your password when installing an update.
+
+For Windows games on Linux, GameVault can use [umu-launcher](https://github.com/Open-Wine-Components/umu-launcher), Proton or Wine. Per-game options include GameMode, MangoHud, environment variables, Wine settings and Winetricks under Edit → Launch & tracking.
 
 Coming from GameVault 1.x? Install over it: your games, playtime, ratings and settings carry over.
 
@@ -65,7 +76,7 @@ npm run build:linux  # build the AppImage into dist/ (pacman: see packaging/READ
 
 ## Where your data lives
 
-Everything is stored on your PC in `%APPDATA%\GameVault`: your library (`games.json`), settings (`config.json`), cached artwork, and your screenshots and clips.
+Your library (`games.json`), settings (`config.json`), cached artwork, and screenshots and clips are stored on your PC. The default folder is `%APPDATA%\GameVault` on Windows and `~/.config/GameVault` on Linux.
 
 ## License
 
