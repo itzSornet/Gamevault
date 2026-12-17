@@ -225,6 +225,7 @@ function parseUninstallKey(obj, sourceName = 'Windows') {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
 
   const name = text(pick(obj, 'DisplayName'));
+  if (/^ubisoft\s+anti[\s-]*cheat(?:\s+\d+(?:\.\d+)*)?$/i.test(name)) return null;
   const displayIcon = unquote(pick(obj, 'DisplayIcon'));
   const installDir = unquote(pick(obj, 'InstallLocation'));
 

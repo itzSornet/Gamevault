@@ -1,7 +1,12 @@
 const { app, ipcMain } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const https = require('https');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { loadConfig, saveConfig } = require('./data.js');
+// Linux only: not in the Windows build, loaded on first use (lazy.js)
+const pkgUpdate = require('./lazy.js')(() => require('./linux-pkg-update.js'));
 
 // Self-update requires the app to be able to replace its own bundle.
 // Windows (NSIS) and Linux AppImages can; a package-manager install
@@ -10,6 +15,14 @@ const { loadConfig, saveConfig } = require('./data.js');
 const CAN_SELF_UPDATE = process.platform !== 'linux' || !!process.env.APPIMAGE;
 const MANUAL_UPDATE = app.isPackaged && !CAN_SELF_UPDATE;
 const MANUAL_UPDATE_COMMAND = 'sudo pacman -Syu';
+// A pacman install updates in the app too: it downloads the release's package
+// and installs it with pkexec, or in a terminal (linux-pkg-update.js).
+const PACMAN_INSTALL = process.platform === 'linux' && pkgUpdate.isPacmanInstall({
+  platform: process.platform, isPackaged: app.isPackaged, appImage: process.env.APPIMAGE,
+  exePath: process.execPath, exists: fs.existsSync,
+});
+let pkgAsset = null;   // the newer release's package, when there is one
+let pkgFile = null;    // that package, downloaded and checked
 // Test builds (a version with "experimental" in it) never look at the public
 // releases. Release builds update from GitHub (package.json build.publish).
 const UPDATES_DISABLED = /experimental/i.test(app.getVersion());
@@ -137,11 +150,33 @@ function initUpdater(win, onBeforeQuit) {
 
   ipcMain.handle('updater:download', async () => {
     if (UPDATES_DISABLED) return null;
-    if (MANUAL_UPDATE) {
+    if (MANUAL_UPDATE && !(PACMAN_INSTALL && pkgAsset)) {
       // Package-manager install: there is nothing this process may overwrite.
       return { manual: true, command: MANUAL_UPDATE_COMMAND };
     }
     if (isDownloading) return;
+    if (MANUAL_UPDATE) {
+      isDownloading = true;
+      const asset = pkgAsset;
+      const version = updateAvailableInfo && updateAvailableInfo.version;
+      try {
+        let last = -1;
+        pkgFile = await pkgUpdate.fetchPackage(asset, path.join(os.tmpdir(), 'gamevault-update'), (done, total) => {
+          const t = total || asset.size || 0;
+          const percent = t ? Math.min(100, Math.floor((done / t) * 100)) : 0;
+          if (percent === last || !mainWindow || mainWindow.isDestroyed()) return;
+          last = percent;
+          mainWindow.webContents.send('updater:progress', { percent, bytesPerSecond: 0, transferred: done, total: t });
+        });
+        isDownloading = false;
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('updater:downloaded', { version, pkg: true });
+      } catch (e) {
+        isDownloading = false;
+        pkgFile = null;
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('updater:error', { message: e.message || 'Download failed' });
+      }
+      return;
+    }
     isDownloading = true;
     try {
       if (!app.isPackaged) {
@@ -158,7 +193,8 @@ function initUpdater(win, onBeforeQuit) {
     }
   });
 
-  ipcMain.handle('updater:install', () => {
+  ipcMain.handle('updater:install', async () => {
+    if (!UPDATES_DISABLED && MANUAL_UPDATE && pkgFile) return installPackage(pkgFile, onBeforeQuit);
     if (UPDATES_DISABLED || MANUAL_UPDATE) return false;
     if (typeof onBeforeQuit === 'function') onBeforeQuit();
     if (app.isPackaged) {
@@ -186,6 +222,35 @@ function initUpdater(win, onBeforeQuit) {
   });
 }
 
+// pacman install: put the downloaded package in place, then start again.
+// -> { ok, message } for the window (it shows the message when not ok)
+async function installPackage(file, onBeforeQuit) {
+  const restart = () => {
+    if (typeof onBeforeQuit === 'function') onBeforeQuit();
+    if (!process.env.ELECTRON_OZONE_PLATFORM_HINT) process.env.ELECTRON_OZONE_PLATFORM_HINT = 'auto';
+    app.relaunch();
+    app.quit();
+  };
+  const r = await pkgUpdate.installWithPkexec(file);
+  if (r.ok) { restart(); return { ok: true }; }
+  if (r.cancelled) return { ok: false, message: 'The update was not installed: the password prompt was closed.' };
+  if (r.noAgent) {
+    // no password dialog on this desktop: a terminal asks instead
+    const has = (cmd) => {
+      if (cmd.includes('/')) return fs.existsSync(cmd);
+      return (process.env.PATH || '/usr/bin').split(':').some((d) => d && fs.existsSync(path.join(d, cmd)));
+    };
+    if (pkgUpdate.installInTerminal(file, process.env, has)) {
+      // the terminal starts GameVault again once pacman is done
+      if (typeof onBeforeQuit === 'function') onBeforeQuit();
+      setTimeout(() => app.quit(), 600);
+      return { ok: true, message: 'Finish the update in the terminal that opened.' };
+    }
+    return { ok: false, message: `Run this in a terminal to install the update:  sudo pacman -U ${pkgUpdate.shq(file)}` };
+  }
+  return { ok: false, message: `The update was not installed: ${r.error || 'pacman failed'}` };
+}
+
 // Development mode GitHub Releases API query
 async function checkGitHubReleasesDev(isManual) {
   return new Promise((resolve) => {
@@ -208,6 +273,10 @@ async function checkGitHubReleasesDev(isManual) {
             const currentVer = app.getVersion();
 
             if (latestVer !== currentVer && isVersionNewer(latestVer, currentVer)) {
+              pkgAsset = PACMAN_INSTALL ? pkgUpdate.pkgAssetFor(release, latestVer) : null;
+              if (!pkgAsset || pkgFile && path.basename(pkgFile) !== pkgAsset.name) pkgFile = null;
+              const manual = MANUAL_UPDATE && !pkgAsset;
+              updateAvailableInfo = { version: latestVer };
               if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('updater:available', {
                   version: latestVer,
@@ -215,8 +284,9 @@ async function checkGitHubReleasesDev(isManual) {
                   releaseDate: release.published_at,
                   releaseNotes: release.body || '',
                   releaseName: release.name || `GameVault v${latestVer}`,
-                  manual: MANUAL_UPDATE,
-                  installCommand: MANUAL_UPDATE ? MANUAL_UPDATE_COMMAND : '',
+                  manual,
+                  pkg: !!pkgAsset,
+                  installCommand: manual ? MANUAL_UPDATE_COMMAND : '',
                   releaseUrl: release.html_url || ''
                 });
               }

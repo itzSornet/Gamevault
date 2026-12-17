@@ -63,7 +63,9 @@ function listFiles(root) {
       else if (e.isFile()) {
         const st = fs.statSync(full);
         total += st.size;
-        files.push({ p: r, size: st.size, mtime: Math.round(st.mtimeMs), full });
+        // Keep sub-millisecond precision: two same-size writes in the same
+        // millisecond are different saves, not an unchanged folder.
+        files.push({ p: r, size: st.size, mtime: st.mtimeMs, full });
         if (files.length > MAX_FILES) throw err('TOO_BIG', 'That save folder has too many files to back up.');
         if (total > MAX_RAW) throw err('TOO_BIG', 'That save folder is too big to back up (over 400 MB).');
       }
@@ -110,7 +112,7 @@ function unpack(buf) {
 function writeRestore(files, p, { safetyDir, now, pruneSafety }) {
   const where = resolveRestoreTarget({
     chosen: p.saveDir || null, source: files.source, exact: !!p.exact, accounts: p.accounts || [],
-    topNames: [...new Set(files.map((f) => String(f.p).split('/')[0]))], installDir: p.installDir || null, home: p.home || null,
+    topNames: [...new Set(files.map((f) => String(f.p).split('/')[0]))], installDir: p.installDir || null, home: p.home || null, prefixHome: p.prefixHome || null,
   });
   const source = files.source ? files.source.dir : null;
   if (!where.target) return { ...where, source };

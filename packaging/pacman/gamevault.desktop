@@ -7,6 +7,6 @@ Exec=gamevault %U
 Icon=gamevault
 Terminal=false
 StartupNotify=true
-StartupWMClass=GameVault
+StartupWMClass=gamevault
 Categories=Game;Utility;
 Keywords=game;launcher;steam;epic;tracker;library;

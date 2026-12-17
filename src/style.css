@@ -3253,6 +3253,7 @@ html:is([data-ui-motion='reduced'], [data-ui-motion='off']) #grid .card:hover .c
 .modal-card .adv-launch > summary:hover { color: var(--text); }
 .modal-card .adv-launch[open] > summary { margin-bottom: 4px; }
 .modal-card .adv-launch .select { width: 100%; height: 36px; }
+.modal-card .ge-linux-run, .modal-card .ge-linux-run > div:not([hidden]) { display: flex; flex-direction: column; gap: 7px; }
 .modal-card .detect-list {
   display: flex;
   flex-direction: column;
@@ -3740,14 +3741,15 @@ html:is([data-ui-motion='reduced'], [data-ui-motion='off']) .gv-logo3d .gvx-logo
   box-shadow: inset 0 0 0 1px transparent;
   transition: box-shadow 220ms var(--ease-out-quart, ease), color 150ms;
 }
-.sidebar .side-item.side-wish::after {
+/* The dock uses this pseudo-element for the button's tooltip. */
+html:not([data-ui-nav='dock']) .sidebar .side-item.side-wish::after {
   content: '';
   position: absolute; inset: 0;
   background: linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.16) 50%, transparent 70%);
   transform: translateX(-110%);
   pointer-events: none;
 }
-.sidebar .side-item.side-wish:hover::after { transform: translateX(110%); transition: transform 760ms cubic-bezier(0.22, 0.8, 0.3, 1); }
+html:not([data-ui-nav='dock']) .sidebar .side-item.side-wish:hover::after { transform: translateX(110%); transition: transform 760ms cubic-bezier(0.22, 0.8, 0.3, 1); }
 .sidebar .side-item.side-wish:hover {
   background: linear-gradient(100deg, rgba(var(--wish-rgb), 0.12), rgba(var(--wish-rgb), 0.03) 72%) !important;
   box-shadow: inset 0 0 0 1px rgba(var(--wish-rgb), 0.26);
@@ -3762,10 +3764,10 @@ html:is([data-ui-motion='reduced'], [data-ui-motion='off']) .gv-logo3d .gvx-logo
 .sidebar .side-wish.is-active b { color: var(--wish-ink) !important; background: var(--wish) !important; }
 .sidebar .side-wish:focus-visible { outline: 2px solid rgba(var(--wish-rgb), 0.7); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
-  .sidebar .side-item.side-wish:hover::after { transition: none; }
+  html:not([data-ui-nav='dock']) .sidebar .side-item.side-wish:hover::after { transition: none; }
 }
 /* the same, from Settings → Appearance → Motion */
-html:is([data-ui-motion='reduced'], [data-ui-motion='off']) .sidebar .side-item.side-wish:hover::after { transition: none; }
+html:is([data-ui-motion='reduced'], [data-ui-motion='off']):not([data-ui-nav='dock']) .sidebar .side-item.side-wish:hover::after { transition: none; }
 
 /* the sliding pill steps aside while the wishlist is open */
 .sidebar .side-pill { transition: opacity 180ms ease !important; }
@@ -6371,3 +6373,65 @@ html:is([data-ui-motion='reduced'], [data-ui-motion='off']) :is(.wel-body, .wel-
 .upd-progress[hidden] { display: none; }
 .upd-bar { flex: 1; height: 6px; border-radius: 99px; background: rgba(var(--ink-rgb), 0.1); overflow: hidden; }
 .upd-bar i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--accent); transition: width 200ms var(--ease); }
+
+/* Linux tiling compositors (Hyprland, Sway, ...): they size and place the
+   window, so only Close is offered. html.is-tiling is set on Linux only
+   (window-policy.js), never on Windows. Covers the welcome screen's copy too. */
+html.is-tiling #win-min, html.is-tiling #win-max,
+html.is-tiling .win-controls [data-win="min"], html.is-tiling .win-controls [data-win="max"] { display: none !important; }
+
+/* Linux only: windows narrower than Windows ever allows (tiled side by side
+   on Hyprland/Sway). html.is-linux is never set on Windows, and on Windows the
+   window can't be this narrow anyway (900 px minimum). */
+/* Keep search in the middle grid column. When #filter-title hides below 480 px
+   the old auto-placement put the empty .slot in column 1, so the search pill
+   collapsed to ~2 px and vanished instead of taking the free space. */
+html.is-linux:not(.is-bigpicture) .topbar > .slot { grid-column: 2; }
+html.is-linux:not(.is-bigpicture) .topbar > .top-actions { grid-column: 3; }
+@media (max-width: 600px) {
+  html.is-linux:not(.is-bigpicture) #btn-add { font-size: 0; gap: 0; padding-left: 10px; padding-right: 10px; }
+  html.is-linux:not(.is-bigpicture) #btn-add svg { margin: 0; }
+  /* Big Picture stays on F11; dropping its button leaves room for search */
+  html.is-linux:not(.is-bigpicture) #btn-bigpicture { display: none !important; }
+  html.is-linux:not(.is-bigpicture) .shelf-poster { display: none !important; }
+  html.is-linux:not(.is-bigpicture) .shelf-content { right: 24px; }
+}
+@media (max-width: 480px) {
+  html.is-linux:not(.is-bigpicture) #filter-title { display: none; }
+  html.is-linux:not(.is-bigpicture) .shelf-content { left: 16px; right: 16px; bottom: 20px; }
+}
+@media (max-width: 400px) {
+  /* still keep a usable icon-only search at the 360 px tiling minimum */
+  html.is-linux:not(.is-bigpicture) #btn-view { display: none !important; }
+}
+
+/* Per-card chips draw no blur behind themselves. Each blurred chip is its own
+   GPU layer: three per card meant ~70 for a 24-game Cards view, and on a big
+   window (1440p, maximized) the GPU ran out of tile memory, so covers stopped
+   drawing (only the chips showed) and resizing stuttered. A slightly darker
+   fill keeps them legible on any cover. */
+#grid .card-status, #grid .card-rating, .card-rating, #grid .card-play, .wl-card-acts {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+#grid .card-status, #grid .card-rating, .card-rating { background: rgba(10, 11, 16, 0.74); }
+#grid .card-play { background: rgba(10, 11, 16, 0.78); }
+.wl-card-acts { background: rgba(10, 10, 14, 0.78); }
+:root[data-palette='paper'] #grid .card-status { background: rgba(255, 255, 255, 0.88); }
+#grid .card-rating.peak-strap.peak-strap, .card-rating.peak-strap.peak-strap { background: none; }
+:root[data-palette='paper'] #grid .card-rating:not([data-tier='peak']),
+:root[data-palette='paper'] .card-rating:not([data-tier='peak']) { background: rgba(255, 255, 255, 0.9); }
+/* the same chip on every shelf tile */
+.shelf-tile .rate-chip { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(10, 11, 16, 0.74); }
+
+/* Edit → Launch & tracking, Linux: prefix tools and launch extras */
+.modal-card .ge-linux-run > .ge-prefix-tools:not([hidden]),
+.modal-card .ge-linux-run > .ge-extras { flex-direction: row; flex-wrap: wrap; gap: 8px; }
+.modal-card .ge-prefix-tools .btn-sm { height: 30px; padding: 0 12px; font-size: 12.5px; }
+.modal-card .ge-prefix-tools .btn-sm[hidden] { display: none; }
+.modal-card .ge-check { display: inline-flex; align-items: center; gap: 7px; margin-right: 14px; cursor: pointer; font-size: 13px; color: var(--text); }
+.modal-card .ge-check input { width: 15px; height: 15px; accent-color: var(--accent); margin: 0; }
+.modal-card .ge-check small { color: var(--text-mute); font-size: 11.5px; }
+.modal-card .ge-check small[hidden] { display: none; }
+.modal-card label.ge-check { text-transform: none; letter-spacing: 0; font-weight: 500; font-size: 13px; color: var(--text); margin-bottom: 0; }
+.modal-card .adv-launch > #f-args { width: 100%; }

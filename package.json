@@ -1,6 +1,7 @@
 {
   "name": "gamevault",
-  "version": "2.0.1",
+  "desktopName": "gamevault.desktop",
+  "version": "2.1.0",
   "description": "Modern personal game library manager, playtime tracker, and launcher.",
   "main": "main.js",
   "author": "itzSornet",
@@ -22,8 +23,10 @@
     "start": "electron .",
     "build": "electron-builder --win --x64",
     "build:portable": "electron-builder --win portable",
+    "build:linux": "electron-builder --linux AppImage --x64",
     "test": "node --test \"tests/**/*.test.js\"",
-    "release:win": "electron-builder --win --x64 --publish always"
+    "release:win": "electron-builder --win --x64 --publish always",
+    "release:linux": "electron-builder --linux AppImage --x64 --publish always"
   },
   "build": {
     "appId": "com.gamevault.app",
@@ -38,13 +41,6 @@
     "directories": {
       "output": "dist"
     },
-    "files": [
-      "main.js",
-      "preload.js",
-      "package.json",
-      "LICENSE",
-      "src/**/*"
-    ],
     "win": {
       "target": [
         {
@@ -54,7 +50,46 @@
           ]
         }
       ],
-      "icon": "src/icon.ico"
+      "icon": "src/icon.ico",
+      "files": [
+        "main.js",
+        "preload.js",
+        "package.json",
+        "LICENSE",
+        "src/**/*",
+        "!src/backend/linux-procs.js",
+        "!src/backend/linux-runtime.js",
+        "!src/backend/linux-pkg-update.js",
+        "!src/backend/sources/linux-desktop.js"
+      ]
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "gamevault",
+      "syncDesktopName": true,
+      "executableArgs": [],
+      "icon": "src/icon.png",
+      "category": "Game",
+      "maintainer": "itzSornet <itzsornet@users.noreply.github.com>",
+      "synopsis": "Modern personal game library manager and playtime tracker",
+      "description": "GameVault is a modern personal game library manager, playtime tracker, and launcher.",
+      "files": [
+        "main.js",
+        "preload.js",
+        "package.json",
+        "LICENSE",
+        "src/**/*",
+        "!src/backend/sources/windows.js",
+        "!src/backend/sources/windows-inventory.js",
+        "!src/icon.ico"
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -70,8 +105,8 @@
     }
   },
   "devDependencies": {
-    "electron": "^29.4.6",
-    "electron-builder": "^24.0.0"
+    "electron": "45.8.1",
+    "electron-builder": "26.18.0"
   },
   "dependencies": {
     "electron-updater": "^6.8.9"

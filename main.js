@@ -11,6 +11,13 @@ const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
 const platform = require('./src/backend/platform.js');
+const lazy = require('./src/backend/lazy.js');
+// Linux-only modules: not in the Windows build, loaded on first use (lazy.js)
+const LinuxProcs = lazy(() => require('./src/backend/linux-procs.js'));
+const launchPlan = require('./src/backend/launch-plan.js');
+const os = require('os');
+const linuxRuntime = lazy(() => require('./src/backend/linux-runtime.js'));
+const windowPolicy = require('./src/backend/window-policy.js');
 
 const { DATA_PATH, loadGames, saveGames, lastLoadIssue, cacheImage, cacheGameImages, normalizeLegacyFileUrl, loadConfig, saveConfig, mergeConfig, publicConfig } = require('./src/backend/data.js');
 const { resolveSteamInstallDir, findMainExe } = require('./src/backend/scanner.js');
@@ -34,6 +41,7 @@ const Finder = require('./src/backend/capture-finder.js');
 
 let win = null;
 let tray = null;
+let trayUsable = true;   // Linux: false when the session has no tray host (or Tray threw)
 let forceQuit = false;
 let bgPollInterval = null;
 
@@ -69,10 +77,12 @@ function patchGame(gameId, patch) {
 
 // Windows signing out, restarting or shutting down: Electron sends no
 // before-quit then, and the process is ended right after the window's
-// session-end event. Running sessions (and one in its wait after the game
-// closed) are ended and written here, at once, so they are not lost. They are
-// kept too, so a save the window still sends can't drop them.
-let windowsEndingSessions = null;
+// session-end event. On Linux, logind announces a shutdown (powerMonitor
+// 'shutdown') and systemd then sends SIGTERM to every process of the session,
+// the renderer included. Either way, running sessions (and one in its wait
+// after the game closed) are ended and written here, at once, so they are not
+// lost. They are kept too, so a save the window still sends can't drop them.
+let systemEndingSessions = null;
 function addEndedSessions(games, ended) {
   let changed = false;
   for (const e of ended || []) {
@@ -89,15 +99,15 @@ function addEndedSessions(games, ended) {
   }
   return changed;
 }
-function saveSessionsOnWindowsEnd() {
-  if (windowsEndingSessions) return;
+function saveSessionsOnSystemEnd() {
+  if (systemEndingSessions) return;
   forceQuit = true;
   if (bgPollInterval) { clearInterval(bgPollInterval); bgPollInterval = null; }
-  windowsEndingSessions = stopAllTracking().filter((e) => !e.discarded && e.sessionHours > 0);
-  if (!windowsEndingSessions.length) return;
+  systemEndingSessions = stopAllTracking().filter((e) => !e.discarded && e.sessionHours > 0);
+  if (!systemEndingSessions.length) return;
   try {
     const games = loadGames();
-    if (addEndedSessions(games, windowsEndingSessions)) saveGames(games);
+    if (addEndedSessions(games, systemEndingSessions)) saveGames(games);
   } catch (err) {
     console.warn('[games] could not save sessions at sign-out:', err && err.message);
   }
@@ -146,6 +156,9 @@ function sendLaunchError(gameId, error, extra) {
 
 // CLI flags (used by autostart and compositor keybinds on Wayland)
 const cliArgs = platform.parseCliArgs(process.argv);
+const launchMode = process.platform === 'linux'
+  ? linuxRuntime.linuxLaunchMode(process.platform, cliArgs)
+  : { hidden: false, capture: '' };
 
 // A second launch must never create a second library window.
 // It hands its flags to the running instance instead.
@@ -155,6 +168,9 @@ if (!hasSingleInstanceLock) app.quit();
 // Wayland has no X11-style screen grab; Electron needs the PipeWire path.
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
+  // Sign-in tokens go in the desktop keyring on Hyprland, Sway and the like too
+  const store = linuxRuntime.passwordStoreSwitch(process.env, process.argv);
+  if (store) app.commandLine.appendSwitch('password-store', store);
 }
 
 app.on('second-instance', (_event, argv) => {
@@ -181,6 +197,30 @@ function commandExists(cmd) {
   return false;
 }
 
+// Full path of a program on PATH, or ''.
+function linuxTool(cmd) {
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    const file = path.join(dir, cmd);
+    try {
+      const st = fs.statSync(file);
+      if (st.isFile() && (st.mode & 0o111)) return file;
+    } catch (_) {}
+  }
+  return '';
+}
+
+// A game's GameMode / MangoHud / environment settings (Edit → Launch &
+// tracking), as planLinuxSpawn takes them. Missing tools are skipped.
+function linuxExtras(g) {
+  const env = g && g.launchEnv && typeof g.launchEnv === 'object' ? g.launchEnv : null;
+  return {
+    gameMode: g && g.gameMode ? linuxTool('gamemoderun') : '',
+    mangoHud: !!(g && g.mangoHud),
+    extraEnv: env,
+  };
+}
+
 function linuxMounts() {
   try { return fs.readFileSync('/proc/mounts', 'utf-8'); } catch (e) { return ''; }
 }
@@ -197,7 +237,7 @@ function setLinuxAutostart(enable) {
   try {
     if (enable) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const entry = platform.autostartDesktopEntry(app.getPath('exe'), ['--hidden']);
+      const entry = platform.autostartDesktopEntry(linuxRuntime.selfCommand(process.env, app.getPath('exe')), ['--hidden']);
       fs.writeFileSync(file, entry, 'utf-8');
     } else if (fs.existsSync(file)) {
       fs.unlinkSync(file);
@@ -215,7 +255,11 @@ function stepAsideForGame() {
   const mode = loadConfig().onGameStart;
   if (mode !== 'minimize' && mode !== 'tray') return;
   steppedAside = true;
-  if (mode === 'tray' && tray) win.hide();
+  const canHide = !!tray && trayUsable;
+  if (mode === 'tray' && canHide) win.hide();
+  // tiling compositors (Hyprland, Sway, ...) have no minimize: use the tray
+  else if (windowPolicy.isTilingWM() && canHide) win.hide();
+  else if (windowPolicy.isTilingWM() && !canHide) return; // no tray to bring it back
   else win.minimize();
 }
 function comeBackAfterGame() {
@@ -274,6 +318,21 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
     startTracking(sid, exePath, installDir, steamAppId);
     shell.openExternal(`steam://rungameid/${steamAppId}`).catch((err) => fail(`Failed to open Steam:\n${err.message}`));
     afterLaunch();
+  } else if (pathToLaunch && platform.isLaunchUri(pathToLaunch) && process.platform === 'linux') {
+    // lutris:rungameid/3, heroic://launch/gog/123, bottles:run/…, steam://…
+    // go to the desktop's handler for the scheme through xdg-open
+    const uriAppId = platform.steamAppIdFromUri(pathToLaunch) || steamAppId;
+    const scheme = launchPlan.uriScheme(pathToLaunch);
+    if (!hasSchemeHandler(scheme)) {
+      fail(`Nothing on this PC opens ${scheme}: links, so ${pathToLaunch} can't start.\n\nIs its launcher installed? A Flatpak launcher may need to be opened once first.`);
+      return;
+    }
+    const plan = launchPlan.uriCommand(pathToLaunch);
+    spawnLinuxHelper(plan, {
+      onStarted: () => { startTracking(sid, platform.isLaunchUri(exePath) ? '' : exePath, installDir, uriAppId); afterLaunch(); },
+      onFailed: (why) => fail(`Failed to launch game:\n${pathToLaunch}\n\n${why}`),
+      noHandler: `Nothing on this PC opens ${pathToLaunch.split(':')[0]}: links. Is its launcher installed?`,
+    });
   } else if (pathToLaunch && platform.isLaunchUri(pathToLaunch)) {
     // steam://, com.epicgames.launcher://, uplay://, origin2://, battlenet://...
     const uriAppId = platform.steamAppIdFromUri(pathToLaunch) || steamAppId;
@@ -304,19 +363,40 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
       return;
     }
 
+    if (launchPlan.isDesktopFile(pathToLaunch)) {
+      // a .desktop entry runs with its own Exec, Path and environment
+      const plan = launchPlan.desktopCommand(pathToLaunch, commandExists);
+      if (!plan) { fail('Opening a .desktop entry needs gio or gtk-launch, and neither is installed.'); return; }
+      spawnLinuxHelper(plan, {
+        onStarted: () => { startTracking(sid, launchPlan.isDesktopFile(exePath) ? '' : exePath, installDir, steamAppId); afterLaunch(); },
+        onFailed: (why) => fail(`Failed to launch game:\n${pathToLaunch}\n\n${why}`),
+      });
+      return;
+    }
+
     const kind = platform.classifyExecutable(pathToLaunch);
-    const detectedProton = (protonPath && fs.existsSync(protonPath)) ? protonPath : platform.findProton();
+    const typedProton = protonPath ? launchPlan.expandHome(protonPath, os.homedir()) : '';
+    if (typedProton && !fs.existsSync(typedProton)) {
+      fail(`The Proton set for this game was not found:\n${typedProton}\n\nPick another one in Edit → Launch & tracking, or clear it to use the one GameVault finds.`);
+      return;
+    }
+    const detectedProton = typedProton || platform.findProton();
+    const winePrefix = launchOpts.winePrefix ? launchPlan.expandHome(launchOpts.winePrefix, os.homedir()) : '';
+    // umu-launcher runs Proton the way Heroic and Lutris do, and brings its
+    // own Proton when none is installed
+    const umu = linuxTool('umu-run');
     const runner = platform.pickRunner(requestedRunner, {
       kind,
       hasWine: commandExists('wine'),
-      hasProton: !!detectedProton,
+      hasProton: !!detectedProton || !!umu,
+      hasWinePrefix: !!winePrefix,
     });
 
     const effectiveProton = runner === 'proton' ? detectedProton : '';
-    if (runner === 'proton' && !effectiveProton) {
+    if (runner === 'proton' && !effectiveProton && !umu) {
       win && win.webContents.send('game:launch-error', {
         gameId,
-        error: 'No Proton build found.\n\nInstall Proton through Steam, or set a Proton path for this game in its settings.',
+        error: 'No Proton build found.\n\nInstall umu-launcher (it brings its own Proton), install Proton through Steam, or set a Proton path for this game in its settings.',
       });
       return;
     }
@@ -324,7 +404,7 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
     if (runner === 'unavailable') {
       win && win.webContents.send('game:launch-error', {
         gameId,
-        error: `${path.basename(pathToLaunch)} is a Windows executable and no runner is available.\n\nInstall Wine, or set a Proton path for this game in its settings.`,
+        error: `${path.basename(pathToLaunch)} is a Windows executable and no runner is available.\n\nInstall umu-launcher or Wine, or set a Proton path for this game in its settings.`,
       });
       return;
     }
@@ -339,26 +419,26 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
 
     try {
       const { spawn } = require('child_process');
-      const gameDir = installDir || path.dirname(pathToLaunch);
-
-      let cmd = pathToLaunch;
-      let argv = launchArgs.slice();
-      let env = process.env;
-
-      if (runner === 'wine') {
-        cmd = 'wine';
-        argv = [pathToLaunch, ...argv];
-      } else if (runner === 'proton') {
-        const steamRoot = path.resolve(effectiveProton, '..', '..', '..', '..');
-        const prefix = path.join(steamRoot, 'steamapps', 'compatdata', String(steamAppId || sid));
-        try { fs.mkdirSync(prefix, { recursive: true }); } catch (e) {}
-        env = { ...process.env, STEAM_COMPAT_DATA_PATH: prefix, STEAM_COMPAT_CLIENT_INSTALL_PATH: steamRoot };
-        cmd = effectiveProton;
-        argv = ['run', pathToLaunch, ...argv];
-      } else if (kind === 'script' && process.platform !== 'win32') {
-        cmd = '/bin/sh';
-        argv = [pathToLaunch, ...argv];
-      }
+      const plan = launchPlan.planLinuxSpawn({
+        target: pathToLaunch,
+        kind,
+        runner,
+        protonPath: effectiveProton,
+        winePrefix,
+        steamClientRoot: runner === 'proton' ? platform.findSteamClientRoot() : '',
+        steamAppId,
+        gameId: sid,
+        args: launchArgs,
+        installDir,
+        env: process.env,
+        home: os.homedir(),
+        exists: fs.existsSync,
+        umu: runner === 'proton' ? umu : '',
+        ...linuxExtras(launchOpts),
+      });
+      if (plan.mkdir) { try { fs.mkdirSync(plan.mkdir, { recursive: true }); } catch (_) {} }
+      const { cmd, argv, env } = plan;
+      const gameDir = fs.existsSync(plan.cwd) ? plan.cwd : path.dirname(pathToLaunch);
 
       const child = spawn(cmd, argv, { cwd: gameDir, detached: true, stdio: 'ignore', env });
       // Track only once the child really exists: a failed spawn must not
@@ -377,6 +457,44 @@ function launchGame(gameId, exePath, installDir, steamAppId, launcherPath) {
     startTracking(sid, exePath, installDir, steamAppId);
     afterLaunch();
   }
+}
+
+// Linux: is a program registered for this link scheme? xdg-mime answers
+// with a .desktop name, or nothing. If xdg-mime itself is missing, let
+// xdg-open try.
+function hasSchemeHandler(scheme) {
+  if (!scheme) return false;
+  try {
+    const out = require('child_process').execFileSync('xdg-mime', ['query', 'default', `x-scheme-handler/${scheme}`], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    return !!out.trim();
+  } catch (err) {
+    return err && err.code === 'ENOENT';
+  }
+}
+
+// Linux: run a short-lived opener (xdg-open, gio launch, gtk-launch). It hands
+// the game to its launcher and exits; a non-zero exit means nothing opened.
+function spawnLinuxHelper(plan, { onStarted, onFailed, noHandler }) {
+  const { spawn } = require('child_process');
+  let child;
+  try {
+    child = spawn(plan.cmd, plan.argv, { detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  } catch (err) { onFailed(err.message); return; }
+  let errText = '';
+  let done = false;
+  const finish = (fn) => { if (!done) { done = true; fn(); } };
+  // the end of what it printed says why (Lutris logs a lot before its error)
+  child.stderr.on('data', (d) => { errText = (errText + String(d)).slice(-1500); });
+  child.once('error', (err) => finish(() => onFailed(err.code === 'ENOENT' ? `${plan.cmd} is not installed.` : err.message)));
+  child.once('exit', (code) => finish(() => {
+    if (code === 0) onStarted();
+    // xdg-open: 3 = no handler found, 4 = the handler failed
+    else if (code === 3 && noHandler) onFailed(noHandler);
+    else onFailed(errText.trim().split('\n').slice(-4).join('\n') || `${plan.cmd} exited with code ${code}.`);
+  }));
+  // a helper that waits on the game (some gio versions) still counts as started
+  setTimeout(() => finish(onStarted), 8000).unref();
+  child.unref();
 }
 
 // Windows: .exe/.com spawn directly; .bat/.cmd through cmd.exe; anything else
@@ -478,7 +596,7 @@ function createTray() {
   tray = new Tray(icon);
   tray.setToolTip('GameVault');
   tray.setContextMenu(buildTrayMenu());
-  tray.on('double-click', () => { win && (win.show(), win.focus()); });
+  tray.on(platform.isLinux() ? 'click' : 'double-click', () => { win && (win.show(), win.focus()); });
 }
 
 function refreshTray() {
@@ -497,25 +615,33 @@ function startBgPoll() {
       // The process that means "playing" is trackExe when set, else exePath;
       // games set to "don't track" and launcher executables never qualify.
       const watchExe = (g) => (g.trackExe || g.exePath || '');
-      const candidates = loadGames().filter(g => g.status === 'Playing' && g.trackMode !== 'none' && g.trackMode !== 'steam'
-        && !trackedProcesses[String(g.id)] && platform.isFilesystemPath(watchExe(g))
+      // On Linux a Steam game also counts when Steam's reaper runs its AppId
+      // (the same signal tracking uses), whatever its exe is.
+      const linux = process.platform === 'linux';
+      const byExe = (g) => g.trackMode !== 'steam' && platform.isFilesystemPath(watchExe(g))
         && !/\.(lnk|url)$/i.test(watchExe(g))
-        && !platform.isLauncherProcessName(path.basename(watchExe(g))));
+        && !platform.isLauncherProcessName(path.basename(watchExe(g)));
+      const bySteam = (g) => linux && !!g.steamAppId && (g.trackMode || 'auto') !== 'exe';
+      const candidates = loadGames().filter(g => g.status === 'Playing' && g.trackMode !== 'none'
+        && !trackedProcesses[String(g.id)] && (byExe(g) || bySteam(g)));
       if (!candidates.length) return;
       let isRunningName;
+      let steamIds = new Set();
       if (process.platform === 'win32') {
         const snapshot = await platform.listWindowsProcesses();
         if (!snapshot) return;
         isRunningName = (name) => platform.pidsForNames(snapshot, [name]).length > 0;
       } else {
-        const procs = platform.readLinuxProcesses();
+        const procs = await LinuxProcs.readLinuxProcessesAsync();
         isRunningName = (name) => procs.some((p) => platform.matchesGameProcess(p, [name]));
+        steamIds = LinuxProcs.reaperAppIds(procs);
       }
       candidates.forEach(g => {
         const gameId = String(g.id);
         if (trackedProcesses[gameId]) return; // already tracked
         // Exact executable name; never walk the install dir here.
-        const isRunning = isRunningName(path.basename(watchExe(g)).toLowerCase());
+        const isRunning = (byExe(g) && isRunningName(path.basename(watchExe(g)).toLowerCase()))
+          || (bySteam(g) && steamIds.has(String(g.steamAppId)));
         if (isRunning) {
           configureTracking(gameId, g);
           startTracking(gameId, g.exePath || watchExe(g), g.installDir, g.steamAppId);
@@ -610,6 +736,11 @@ function bringToFront() {
   if (!win || win.isDestroyed() || backgroundMode) return;
   if (win.isMinimized()) win.restore();
   win.show();
+  // Wayland delegates stacking to the compositor. Request activation only.
+  if (platform.isWayland()) {
+    win.focus();
+    return;
+  }
   win.setAlwaysOnTop(true);
   win.moveTop();
   win.focus();
@@ -623,12 +754,13 @@ function createWindow() {
     ...(backgroundMode ? { x: -12000, y: -12000, focusable: false, skipTaskbar: true } : {}),
     width: Number(process.env.GV_W || 1200),
     height: Number(process.env.GV_H || 760),
-    minWidth: 900,
-    minHeight: 580,
+    // 900 x 580 on Windows (unchanged); smaller on Linux, where tiling
+    // compositors pick the size (src/backend/window-policy.js)
+    ...windowPolicy.windowLimits(),
     // Frameless: the renderer draws its own minimize / maximize / close buttons
     // (see .win-controls in index.html) and the top bar is the drag handle.
     frame: false,
-    show: !backgroundMode,
+    show: !backgroundMode && !launchMode.hidden,
     backgroundColor: '#07080c',
     icon: path.join(__dirname, 'src', platform.iconFile()),
     webPreferences: {
@@ -659,22 +791,29 @@ function createWindow() {
     else win.webContents.setZoomFactor(uiZoom);
   });
 
-  win.webContents.on('console-message', (_e, level, message) => {
-    if (level >= 2) console.log('[renderer]', message);
+  win.webContents.on('console-message', ({ level, message }) => {
+    if (level === 'warning' || level === 'error') console.log('[renderer]', message);
   });
 
-  // Close to tray instead of quitting
+  // Close to tray instead of quitting. On Linux the window manager's close
+  // (Alt+F4, Super+Q) must honour the same Quit/Hide choice as our close
+  // button, and must never hide without a tray icon to bring it back.
   win.on('close', (e) => {
     if (!forceQuit) {
       e.preventDefault();
+      if (platform.isLinux() && linuxRuntime.linuxCloseAction({ closeToTray: loadConfig().closeToTray !== false, tray: !!tray && trayUsable }) === 'quit') {
+        forceQuit = true;
+        app.quit();
+        return;
+      }
       win.hide();
       refreshTray();
     }
   });
 
-  // Windows is signing out, restarting or shutting down (see saveSessionsOnWindowsEnd)
+  // Windows is signing out, restarting or shutting down (see saveSessionsOnSystemEnd)
   win.on('session-end', () => {
-    saveSessionsOnWindowsEnd();
+    saveSessionsOnSystemEnd();
     try { if (!win.isDestroyed()) win.webContents.send('app:flush'); } catch (_) {}
   });
 
@@ -703,7 +842,10 @@ function createWindow() {
   // Settings → General: the close button hides to the tray (default) or quits.
   ipcMain.on('win-close', () => {
     if (!win) return;
-    if (loadConfig().closeToTray === false) { forceQuit = true; app.quit(); return; }
+    const action = platform.isLinux()
+      ? linuxRuntime.linuxCloseAction({ closeToTray: loadConfig().closeToTray !== false, tray: !!tray && trayUsable })
+      : (loadConfig().closeToTray === false ? 'quit' : 'hide');
+    if (action === 'quit') { forceQuit = true; app.quit(); return; }
     win.hide();
   });
   // Crop an image to the box of its visible (alpha > 12) pixels, with a hair
@@ -845,10 +987,62 @@ function createWindow() {
   ipcMain.handle('app:platform-info', () => ({
     platform: process.platform,
     wayland: platform.isWayland(),
+    tiling: windowPolicy.isTilingWM(),
+    captionButtons: windowPolicy.captionButtons(),
     globalHotkeysSupported: !platform.isWayland(),
     captureHotkeyOk,
     protonPath: process.platform === 'linux' ? platform.findProton() : '',
+    protons: process.platform === 'linux' ? platform.findProtons() : [],
+    // Linux launch tools (Edit → Launch & tracking shows what is installed)
+    tools: process.platform === 'linux' ? {
+      umu: !!linuxTool('umu-run'), wine: !!linuxTool('wine'), winetricks: !!linuxTool('winetricks'),
+      gamemode: !!linuxTool('gamemoderun'), mangohud: !!linuxTool('mangohud'),
+    } : {},
   }));
+
+  // Linux: Wine settings, Winetricks or the folder of a game's prefix,
+  // opened exactly as the game runs (same Proton, prefix and umu)
+  ipcMain.handle('game:prefix-tool', async (_e, gameId, tool) => {
+    if (process.platform !== 'linux') return { ok: false };
+    const g = loadGames().find((x) => String(x.id) === String(gameId));
+    if (!g) return { ok: false, message: 'Save the game first, then try again.' };
+    const target = String(g.launchTarget || g.exePath || '');
+    const kind = target && fs.existsSync(target) ? platform.classifyExecutable(target) : 'pe';
+    const home = os.homedir();
+    const winePrefix = g.winePrefix ? launchPlan.expandHome(String(g.winePrefix), home) : '';
+    const umu = linuxTool('umu-run');
+    const typedProton = g.protonPath ? launchPlan.expandHome(String(g.protonPath), home) : '';
+    const protonPath = typedProton && fs.existsSync(typedProton) ? typedProton : platform.findProton();
+    const runner = platform.pickRunner(g.runner || 'auto', { kind, hasWine: commandExists('wine'), hasProton: !!protonPath || !!umu, hasWinePrefix: !!winePrefix });
+    if (runner !== 'proton' && runner !== 'wine') return { ok: false, message: 'This game runs directly, without Proton or Wine, so it has no prefix.' };
+    const o = {
+      kind: 'pe', runner, protonPath: runner === 'proton' ? protonPath : '', winePrefix,
+      steamClientRoot: runner === 'proton' ? platform.findSteamClientRoot() : '',
+      steamAppId: g.steamAppId || null, gameId: String(g.id), env: process.env, home, exists: fs.existsSync,
+      umu: runner === 'proton' ? umu : '',
+    };
+    if (tool === 'folder') {
+      const dir = runner === 'wine'
+        ? (winePrefix || path.join(home, '.wine'))
+        : (winePrefix ? launchPlan.compatDataFromPrefix(winePrefix)
+          : launchPlan.defaultCompatRoot(o, o.steamClientRoot || launchPlan.steamRootFor(o.protonPath, fs.existsSync), fs.existsSync));
+      if (!fs.existsSync(dir)) return { ok: false, message: 'There is no prefix yet: it is made the first time the game starts.' };
+      shell.openPath(dir);
+      return { ok: true };
+    }
+    if (tool === 'winetricks' && runner === 'wine' && !commandExists('winetricks')) return { ok: false, message: 'Winetricks isn’t installed.' };
+    const plan = launchPlan.planPrefixTool(tool, o);
+    if (!plan) return { ok: false, message: tool === 'winetricks' ? 'Winetricks for a Proton game needs umu-launcher.' : 'That tool isn’t available.' };
+    try {
+      if (plan.mkdir) fs.mkdirSync(plan.mkdir, { recursive: true });
+      const child = require('child_process').spawn(plan.cmd, plan.argv, { cwd: plan.cwd, env: plan.env, detached: true, stdio: 'ignore' });
+      child.on('error', () => {});
+      child.unref();
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, message: err.message };
+    }
+  });
   ipcMain.handle('capture:update-hotkeys', () => registerCaptureShortcuts(loadConfig()));
   ipcMain.on('capture:open-folder', () => {
     const d = mediaDirPath();
@@ -979,7 +1173,7 @@ function createWindow() {
     // afterwards (a slow image host must never hold up, or lose, a save made
     // just before quitting)
     return enqueueGamesWrite(() => {
-      if (windowsEndingSessions) addEndedSessions(games, windowsEndingSessions);
+      if (systemEndingSessions) addEndedSessions(games, systemEndingSessions);
       saveGames(games);
       refreshTray();
       cacheImagesAfterSave(games);
@@ -1112,7 +1306,11 @@ function createWindow() {
         const snap = await platform.listWindowsProcesses();
         names = snap && snap.byName ? [...snap.byName.keys()] : [];
       } else {
-        names = platform.readLinuxProcesses().map((p) => p.exeBase || p.comm).filter(Boolean);
+        // a Wine/Proton game runs as wine64-preloader with argv[0] = Game.exe
+        names = (await LinuxProcs.readLinuxProcessesAsync()).map((p) => {
+          const argv0 = String((p.cmdTokens && p.cmdTokens[0]) || '').split(/[\\/]/).pop();
+          return /\.exe$/i.test(argv0) ? argv0 : (p.exeBase || p.comm);
+        }).filter(Boolean);
       }
       const inFolder = new Set(installDir && path.isAbsolute(String(installDir))
         ? await platform.listLaunchableNamesAsync(String(installDir), { maxDepth: 4, limit: 3000 }).catch(() => [])
@@ -1142,6 +1340,14 @@ function createWindow() {
         dir = up;
       }
     } catch (_) { defaultPath = undefined; }
+    if (kind === 'prefix') {
+      const r = await dialog.showOpenDialog(win, { ...(defaultPath ? { defaultPath } : {}), properties: ['openDirectory', 'showHiddenFiles'], title: 'Choose the Wine prefix (the folder with drive_c in it)' });
+      return r.canceled ? null : r.filePaths[0];
+    }
+    if (kind === 'proton') {
+      const r = await dialog.showOpenDialog(win, { ...(defaultPath ? { defaultPath } : {}), properties: ['openFile', 'showHiddenFiles'], title: 'Choose the “proton” file inside a Proton build' });
+      return r.canceled ? null : r.filePaths[0];
+    }
     const result = await dialog.showOpenDialog(win, {
       ...(defaultPath ? { defaultPath } : {}),
       properties: ['openFile'],
@@ -1332,14 +1538,51 @@ function createWindow() {
       const m = reg.match(/InstallDir\s+REG_SZ\s+(.+)/i);
       if (m && fs.existsSync(m[1].trim())) ubisoftDir = path.normalize(m[1].trim());
     }
-    launcherDirs = { steamDir, ubisoftDir };
+    // Linux: native and Flatpak Steam, and every library they list (a game's
+    // Proton prefix sits in steamapps/compatdata of one of them)
+    let steamDirs = steamDir ? [steamDir] : [];
+    let libraries = [];
+    if (process.platform === 'linux') {
+      const ss = require('./src/backend/save-steam.js');
+      steamDirs = ss.dedupe([...steamDirs, ...ss.linuxSteamRoots(app.getPath('home'))]);
+      try { libraries = require('./src/backend/scanner.js').getSteamLibraries(); } catch (_) {}
+      libraries = ss.dedupe([...libraries, ...ss.steamLibraries(steamDirs)]);
+    }
+    launcherDirs = { steamDir, ubisoftDir, steamDirs, libraries };
     return launcherDirs;
+  }
+  // Linux: the Windows profile in a game's Proton prefix (Steam's, or the one
+  // GameVault launches a non-Steam game in), where Windows saves land
+  function protonHome(steamAppId, gameId) {
+    if (process.platform !== 'linux') return null;
+    const ss = require('./src/backend/save-steam.js');
+    const [pfx] = linuxGamePrefixes({ ...(loadGames().find((x) => String(x.id) === String(gameId)) || {}), id: gameId, steamAppId });
+    return pfx ? ss.prefixUser(pfx) : null;
+  }
+  // Linux: every Wine prefix a game can keep its saves in, its own first:
+  // the one set in Edit, the one GameVault gives it, then Steam's for its AppID
+  function linuxGamePrefixes(g) {
+    if (process.platform !== 'linux' || !g) return [];
+    const ss = require('./src/backend/save-steam.js');
+    const home = os.homedir();
+    const roots = [];
+    if (g.winePrefix) roots.push(launchPlan.expandHome(String(g.winePrefix), home));
+    if (g.id != null && g.id !== '') roots.push(launchPlan.gamePrefixRoot(g.id, process.env, home));
+    const out = [];
+    for (const r of roots) {
+      // a Wine prefix holds drive_c; a Proton one keeps it in pfx/
+      const pfx = [r, path.join(r, 'pfx')].find((c) => fs.existsSync(path.join(c, 'drive_c')));
+      if (pfx) out.push(pfx);
+    }
+    out.push(...ss.protonPrefixes([g.steamAppId, g.id], saveLauncherDirs().libraries));
+    return ss.dedupe(out);
   }
   ipcMain.handle('saves:find', (_, g) => accountReply(() => {
     let installDir = g && g.installDir;
     // a Steam game added by hand may have no folder: ask Steam where it is
     if ((!installDir || !fs.existsSync(installDir)) && g && g.steamAppId) installDir = resolveSteamInstallDir(g.steamAppId) || installDir;
-    return findSaveFolders({ name: g && g.name, steamAppId: g && g.steamAppId, installDir }, { documents: app.getPath('documents'), ...saveLauncherDirs() });
+    const prefixes = process.platform === 'linux' && g ? linuxGamePrefixes({ ...(loadGames().find((x) => String(x.id) === String(g.id)) || {}), ...g }) : undefined;
+    return findSaveFolders({ name: g && g.name, steamAppId: g && g.steamAppId, id: g && g.id, installDir }, { documents: app.getPath('documents'), home: app.getPath('home'), ...saveLauncherDirs(), ...(prefixes ? { prefixes } : {}) });
   }));
   ipcMain.handle('saves:pick', async (_, current) => {
     const r = await dialog.showOpenDialog(win, { title: 'Choose the game’s save folder', defaultPath: current || app.getPath('documents'), properties: ['openDirectory'] });
@@ -1349,8 +1592,9 @@ function createWindow() {
   // them (save-roots.js): both need this PC's Steam accounts and profile folder
   const saveWhere = (p) => {
     const q = p && typeof p === 'object' ? p : {};
-    const out = { ...q, accounts: steamAccounts(saveLauncherDirs().steamDir), home: app.getPath('home') };
+    const out = { ...q, accounts: steamAccounts(saveLauncherDirs().steamDirs), home: app.getPath('home') };
     if ((!out.installDir || !fs.existsSync(out.installDir)) && q.steamAppId) out.installDir = resolveSteamInstallDir(q.steamAppId) || out.installDir || null;
+    out.prefixHome = protonHome(q.steamAppId, q.gameId);
     return out;
   };
   ipcMain.handle('saves:backup', (_, p) => accountReply(() => cloud().backupSaves(saveWhere(p))));
@@ -1860,11 +2104,28 @@ app.whenReady().then(() => {
   }
   cleanOwnCachesWhenTight();
   if (!hasSingleInstanceLock) return;
+  // An autostart entry from an older version (or an AppImage that has moved)
+  // may point at a path that's gone: rewrite it for this copy.
+  if (process.platform === 'linux' && app.isPackaged && fs.existsSync(autostartFilePath())) setLinuxAutostart(true);
   createWindow();
   // a tray failure must not stop the rest of start-up (hotkeys, image cache)
-  try { createTray(); } catch (err) { console.warn('tray:', err && err.message); }
+  if (process.platform === 'linux') {
+    trayUsable = linuxRuntime.trayHostAvailable(require('child_process').execFileSync);
+  }
+  if (trayUsable) {
+    try { createTray(); } catch (err) { tray = null; trayUsable = false; console.warn('tray:', err && err.message); }
+  }
   try { setAfkMinutes(loadConfig().afkMinutes); } catch (_) {}
   onSessionEnd(() => comeBackAfterGame());
+  if (process.platform === 'linux') {
+    // logind: reboot / power-off about to happen (Electron holds a delay lock)
+    try {
+      require('electron').powerMonitor.on('shutdown', () => {
+        saveSessionsOnSystemEnd();
+        try { if (win && !win.isDestroyed()) win.webContents.send('app:flush'); } catch (_) {}
+      });
+    } catch (err) { console.warn('powerMonitor:', err && err.message); }
+  }
   const cfg = loadConfig();
   Capture.setup({
     mediaDir: () => path.join(path.dirname(DATA_PATH), 'data_media'),
@@ -1888,20 +2149,22 @@ app.whenReady().then(() => {
     onChange: () => { if (win && !win.isDestroyed()) win.webContents.send('capture:changed'); },
   });
 
-  // Autostart launches hidden
-  if (cliArgs.hidden && win) win.hide();
+  // Autostart launches hidden (the window was created hidden on Linux, so it
+  // never flashes); older Windows flags keep the old hide-after-start path.
+  if (cliArgs.hidden && win && !launchMode.hidden) win.hide();
+
+  // Compositor keybind started GameVault: run the requested capture now that
+  // Capture.setup() is wired. The hidden window stays alive so a later
+  // --record reaches this instance through the single-instance lock.
+  if (launchMode.capture === 'screenshot') Capture.screenshot();
+  else if (launchMode.capture === 'record') Capture.toggleRecording();
 
   const { session } = require('electron');
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    if (permission === 'media') {
-      callback(true);
-    } else {
-      callback(false);
-    }
+  // Electron distinguishes desktop streams from camera/microphone access.
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
+    callback(Capture.allowsPermission(contents, permission));
   });
-  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
-    return permission === 'media';
-  });
+  session.defaultSession.setPermissionCheckHandler(Capture.allowsPermission);
   // Keep SteamGridDB picker images in Chromium's cache for 3 days.
   installSgdbImageCaching(session.defaultSession);
 });
@@ -1921,8 +2184,8 @@ function isAppPage(url) {
   } catch (_) { return false; }
 }
 app.on('web-contents-created', (_e, contents) => {
-  contents.on('will-navigate', (e, url) => {
-    if (!isAppPage(url)) e.preventDefault();
+  contents.on('will-navigate', (e) => {
+    if (!isAppPage(e.url)) e.preventDefault();
   });
   contents.setWindowOpenHandler(({ url }) => {
     try {
@@ -1968,6 +2231,20 @@ app.on('before-quit', (e) => {
   ipcMain.on('app:flushed', onFlushed);
   try { win.webContents.send('app:flush'); } catch (_) { finish(); }
 });
+
+// SIGTERM (systemd ending the session, `kill`): save running sessions at once,
+// then quit the normal way. A handler here replaces Electron's own, which
+// would quit without them.
+if (process.platform !== 'win32') {
+  process.on('SIGTERM', () => {
+    saveSessionsOnSystemEnd();
+    app.quit();
+    // At shutdown the renderer gets SIGTERM too and is gone, and the normal
+    // quit can then wait forever (holding up the shutdown). The sessions are
+    // already on disk, so leave anyway after a few seconds.
+    setTimeout(() => app.exit(0), 8000).unref();
+  });
+}
 
 app.on('activate', () => {
   if (win) win.show();

@@ -2,6 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const { resolveSteamInstallDir, findMainExe } = require('./scanner.js');
 const platform = require('./platform.js');
+// Linux only: not in the Windows build, loaded on first use (lazy.js)
+const linuxProcs = require('./lazy.js')(() => require('./linux-procs.js'));
 
 let trackerWin = null;
 function setTrackerWindow(w) { trackerWin = w; win = w; }
@@ -82,12 +84,21 @@ function collectGameExes(dirPath, opts) {
   return platform.listLaunchableNamesSync(dirPath, opts);
 }
 
-// Steam's own idea of what is running (HKCU\Software\Valve\Steam\RunningAppID).
-// Only asked while a Steam game is launching or running.
-async function steamRunningAppId() {
-  if (process.platform !== 'win32') return 0;
-  const res = await platform.runHelper('reg.exe', ['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'RunningAppID'], { timeout: 3000 });
-  return res.ok ? platform.parseRunningAppId(res.stdout) : null;
+// Steam's own idea of what is running, as a Set of AppIds (null = could not
+// tell). Only asked while a Steam game is launching or running.
+//   Windows: HKCU\Software\Valve\Steam\RunningAppID
+//   Linux:   the reaper Steam starts each game under (`AppId=<id>`), or
+//            RunningAppID in registry.vdf — either one counts
+async function steamRunningAppIds(procList) {
+  if (process.platform === 'win32') {
+    const res = await platform.runHelper('reg.exe', ['query', 'HKCU\\Software\\Valve\\Steam', '/v', 'RunningAppID'], { timeout: 3000 });
+    if (!res.ok) return null;
+    const id = platform.parseRunningAppId(res.stdout);
+    return new Set(id ? [String(id)] : []);
+  }
+  const ids = linuxProcs.reaperAppIds(procList);
+  for (const id of await linuxProcs.registryRunningAppIds()) ids.add(id);
+  return ids;
 }
 
 // Translate core events into the IPC the renderer already understands.
@@ -161,21 +172,23 @@ async function checkAllTrackedProcesses() {
   try {
     let snapshot = null;
     let procList = null;
-    let runningAppId = 0;
-    const now = Date.now();
+    let steamIds = new Set();
 
     if (process.platform === 'win32') {
       // Exact image names from the CSV, never a substring of the whole output.
       snapshot = await platform.listWindowsProcesses();
       if (!snapshot) return;
-      const askSteam = gameIds.some((id) => {
-        const t = trackedProcesses[id];
-        return t && wantsSteam(t) && core.isActive(t.core);
-      });
-      if (askSteam) runningAppId = await steamRunningAppId();
     } else {
-      procList = platform.readLinuxProcesses();
+      procList = await linuxProcs.readLinuxProcessesAsync();
     }
+    const askSteam = gameIds.some((id) => {
+      const t = trackedProcesses[id];
+      return t && wantsSteam(t) && core.isActive(t.core);
+    });
+    if (askSteam) steamIds = await steamRunningAppIds(procList);
+    // taken after the (async) reads, so a session starts and ends at the
+    // moment the snapshot saw it
+    const now = Date.now();
 
     for (const gameId of gameIds) {
       const t = trackedProcesses[gameId];
@@ -188,8 +201,8 @@ async function checkAllTrackedProcesses() {
 
       let viaSteam = false;
       if (wantsSteam(t)) {
-        if (runningAppId === null) viaSteam = !!t.steamSeen; // registry read failed: keep the last answer
-        else if (runningAppId) viaSteam = String(t.steamAppId) === String(runningAppId);
+        if (steamIds === null) viaSteam = !!t.steamSeen; // registry read failed: keep the last answer
+        else viaSteam = steamIds.has(String(t.steamAppId));
       }
       t.steamSeen = viaSteam;
 
@@ -396,43 +409,58 @@ async function killGameProcesses(gameId, exePath, installDir, steamAppId, launch
       return { ok: false, reason: 'not-found' };
     }
   } else {
-    await killLinuxGameTree(t, cleanExes);
+    const found = await killLinuxGameTree(t, cleanExes);
+    // same as Windows: seen only through Steam (registry.vdf) with nothing
+    // here to close — the session goes on rather than losing the rest
+    if (!found && !(t && t.pgid) && t && t.steamSeen && (t.core.phase === 'running' || t.core.phase === 'grace')) {
+      return { ok: false, reason: 'not-found' };
+    }
   }
 
   stopTracking(sid);
   return true;
 }
 
-// Stop a game on Linux: SIGTERM the process group we spawned, then anything
-// whose executable basename matches, then SIGKILL whatever survived.
+// Stop a game on Linux: SIGTERM the process group we spawned, every process
+// whose executable is the game, and (for a Steam game) the reaper Steam runs
+// it under with everything below it — Proton's wine processes included. Then
+// SIGKILL whatever survived.
 async function killLinuxGameTree(t, exeNames) {
-  const ownPid = process.pid;
+  const own = new Set([process.pid, process.ppid]);
+  const appId = t && t.steamAppId ? String(t.steamAppId) : '';
 
-  const signalAll = (sig) => {
-    if (t && t.pgid) {
+  const targets = async () => {
+    const procs = await linuxProcs.readLinuxProcessesAsync({ withParents: true });
+    const pids = new Set();
+    for (const p of procs) {
+      if (platform.isProtectedProcessName(p.comm) || platform.isProtectedProcessName(p.exeBase)) continue;
+      if (platform.matchesGameProcess(p, exeNames)) pids.add(p.pid);
+    }
+    if (appId) {
+      const reapers = procs.filter((p) => String(linuxProcs.reaperAppId(p)) === appId).map((p) => p.pid);
+      for (const pid of linuxProcs.descendantPids(procs, reapers)) pids.add(pid);
+    }
+    for (const pid of own) pids.delete(pid);
+    return [...pids];
+  };
+  const signal = (pids, sig) => {
+    if (t && t.pgid && !own.has(t.pgid)) {
       try { process.kill(-t.pgid, sig); } catch (e) { /* group already gone */ }
     }
-    for (const p of platform.readLinuxProcesses()) {
-      if (p.pid === ownPid) continue;
-      if (!platform.matchesGameProcess(p, exeNames)) continue;
-      try { process.kill(p.pid, sig); } catch (e) {}
+    for (const pid of pids) {
+      try { process.kill(pid, sig); } catch (e) {}
     }
   };
 
-  signalAll('SIGTERM');
-  await new Promise(resolve => setTimeout(resolve, 2000));
-
-  const survivors = platform.readLinuxProcesses().filter(
-    p => p.pid !== ownPid && platform.matchesGameProcess(p, exeNames)
-  );
-  if (survivors.length) {
-    for (const p of survivors) {
-      try { process.kill(p.pid, 'SIGKILL'); } catch (e) {}
-    }
-    if (t && t.pgid) {
-      try { process.kill(-t.pgid, 'SIGKILL'); } catch (e) {}
-    }
+  const first = await targets();
+  signal(first, 'SIGTERM');
+  // give it up to ~3 s to close on its own
+  for (let i = 0; i < 6; i++) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    if (!(await targets()).length) return first.length > 0;
   }
+  signal(await targets(), 'SIGKILL');
+  return first.length > 0;
 }
 
 // games being played right now, the one started last first

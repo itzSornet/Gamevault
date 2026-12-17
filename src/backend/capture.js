@@ -8,6 +8,9 @@ const fs = require('fs');
 const path = require('path');
 const { writeJsonAtomicSync } = require('./data.js');
 
+const { selectSource, pixelSize, recorderPermission } = require('./capture-display.js');
+const platform = require('./platform.js');
+
 let opts = null;
 let recWin = null;
 let rec = null; // { part, file, game, stopping }
@@ -73,17 +76,21 @@ function notify(title, body) {
 }
 
 // the screen the player is on: where the pointer is
-function currentDisplay() {
-  return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()) || screen.getPrimaryDisplay();
-}
-
 async function screenSource(withThumb) {
-  const d = currentDisplay();
-  const thumbnailSize = withThumb
-    ? { width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) }
-    : { width: 0, height: 0 };
+  // The portal chooses the output. Wayland does not expose global cursor coordinates.
+  const portal = platform.isWayland();
+  const displays = screen.getAllDisplays();
+  const target = portal ? null : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  const thumbnailSize = { width: 0, height: 0 };
+  if (withThumb) {
+    for (const display of target ? [target] : displays) {
+      const size = pixelSize(display);
+      thumbnailSize.width = Math.max(thumbnailSize.width, size.width);
+      thumbnailSize.height = Math.max(thumbnailSize.height, size.height);
+    }
+  }
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize });
-  return sources.find((s) => String(s.display_id) === String(d.id)) || sources[0] || null;
+  return selectSource(sources, target, displays);
 }
 
 let shooting = false;
@@ -91,7 +98,7 @@ async function screenshot() {
   if (shooting) return;
   shooting = true;
   try {
-    const src = await screenSource(true);
+    const { src } = await screenSource(true);
     if (!src || src.thumbnail.isEmpty()) throw new Error('No screen to capture');
     const game = opts.currentGame();
     const file = freshPath(`${slug(game && game.name)}_${stamp()}`, 'png');
@@ -137,12 +144,8 @@ async function toggleRecording() {
   if (rec) { stopRecording(); return; }
   starting = true;
   try {
-    const src = await screenSource(false);
+    const { src, width, height } = await screenSource(false);
     if (!src) throw new Error('No screen to record');
-    // full size: left alone, desktop capture records at 1280 x 720
-    const d = currentDisplay();
-    const width = Math.round(d.size.width * d.scaleFactor);
-    const height = Math.round(d.size.height * d.scaleFactor);
     const game = opts.currentGame();
     const file = freshPath(`${slug(game && game.name)}_${stamp()}`, 'webm');
     const part = file + '.part';
@@ -176,6 +179,7 @@ function finish(result) {
   let size = 0;
   try { size = fs.statSync(r.part).size; } catch (_) {}
   if (!result || !result.ok || size === 0) {
+    console.warn('[capture] recording failed:', result?.error || 'empty clip');
     try { fs.rmSync(r.part, { force: true }); } catch (_) {}
     notify('Recording failed', (result && result.error) || 'Nothing was recorded');
     return;
@@ -221,4 +225,10 @@ function shutdown() {
   });
 }
 
-module.exports = { setup, screenshot, toggleRecording, stopRecording, shutdown, readIndex, untag, isRecording: () => !!rec };
+// Only the hidden recorder may open a stream, and only during a capture.
+function allowsPermission(contents, permission) {
+  const recorder = rec && recWin && !recWin.isDestroyed() && recWin.webContents;
+  return recorderPermission(recorder, contents, permission);
+}
+
+module.exports = { allowsPermission, setup, screenshot, toggleRecording, stopRecording, shutdown, readIndex, untag, isRecording: () => !!rec };

@@ -228,3 +228,11 @@ test('scanWindowsSource is inert off Windows', {
   }
   assert.deepEqual(windows.scanWindowsSource(), []);
 });
+
+test('Ubisoft import ignores the anti-cheat component but keeps games', () => {
+  const parse = DisplayName => windows.parseUninstallKey({ DisplayName, InstallLocation: 'C:/Games' }, 'Ubisoft');
+  for (const name of ['Ubisoft Anti-Cheat', 'Ubisoft AntiCheat', 'Ubisoft Anti Cheat 1.2']) {
+    assert.equal(parse(name), null);
+  }
+  assert.ok(parse('Ubisoft Game'));
+});
