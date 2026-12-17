@@ -64,7 +64,14 @@ function trayHostAvailable(execFileSync) {
       'org.kde.StatusNotifierWatcher',
     ], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }) || '');
     if (/\(\s*false\s*,?\s*\)/.test(out)) return false;
-    return true;
+    // A watcher can outlive its panel. Older watchers may lack the property.
+    const host = String(execFileSync('gdbus', [
+      'call', '--session', '--dest', 'org.kde.StatusNotifierWatcher',
+      '--object-path', '/StatusNotifierWatcher',
+      '--method', 'org.freedesktop.DBus.Properties.Get',
+      'org.kde.StatusNotifierWatcher', 'IsStatusNotifierHostRegistered',
+    ], { encoding: 'utf8', timeout: 1500, stdio: ['ignore', 'pipe', 'ignore'] }));
+    return !/<\s*false\s*>/.test(host);
   } catch (_) {
     return true;
   }

@@ -596,7 +596,7 @@ function createTray() {
   tray = new Tray(icon);
   tray.setToolTip('GameVault');
   tray.setContextMenu(buildTrayMenu());
-  tray.on('double-click', () => { win && (win.show(), win.focus()); });
+  tray.on(platform.isLinux() ? 'click' : 'double-click', () => { win && (win.show(), win.focus()); });
 }
 
 function refreshTray() {
@@ -736,6 +736,11 @@ function bringToFront() {
   if (!win || win.isDestroyed() || backgroundMode) return;
   if (win.isMinimized()) win.restore();
   win.show();
+  // Wayland delegates stacking to the compositor. Request activation only.
+  if (platform.isWayland()) {
+    win.focus();
+    return;
+  }
   win.setAlwaysOnTop(true);
   win.moveTop();
   win.focus();

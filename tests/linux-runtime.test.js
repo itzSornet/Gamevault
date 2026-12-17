@@ -72,3 +72,10 @@ test('tray host check: true for a StatusNotifierWatcher, false when D-Bus says n
   assert.equal(trayHostAvailable(() => 'garbage'), true);
   assert.equal(trayHostAvailable(() => { throw new Error('ENOENT'); }), true);
 });
+
+test('a watcher without a registered tray host cannot display an icon', () => {
+  const check = host => trayHostAvailable((command, args) =>
+    args.includes('IsStatusNotifierHostRegistered') ? '(<' + host + '>,)' : '(true,)');
+  assert.equal(check(false), false);
+  assert.equal(check(true), true);
+});

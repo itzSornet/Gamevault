@@ -21,9 +21,8 @@
   document.getElementById('win-close').onclick = () => api.close();
   const applyMaximized = (isMax) => {
     const max = !!isMax;
-    const b = document.getElementById('win-max');
     const label = max ? 'Restore' : 'Maximize';
-    if (b) {
+    for (const b of document.querySelectorAll('#win-max, .win-controls [data-win="max"]')) {
       b.title = label;
       b.setAttribute('aria-label', label);
       b.classList.toggle('is-max', max);
