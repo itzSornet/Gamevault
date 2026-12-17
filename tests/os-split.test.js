@@ -49,7 +49,10 @@ Module._load = function (request, parent, isMain) {
   if (request === 'electron') return electron;
   let file = '';
   try { file = Module._resolveFilename(request, parent, isMain); } catch (_) {}
-  if (blocked.has(file)) throw new Error('left out of the ' + platform + ' build but loaded: ' + path.relative(root, file));
+  if (blocked.has(file)) {
+    const relative = path.relative(root, file).split(path.sep).join('/');
+    throw new Error('left out of the ' + platform + ' build but loaded: ' + relative);
+  }
   return load.apply(this, arguments);
 };
 require(path.join(root, 'main.js'));

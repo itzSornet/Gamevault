@@ -227,8 +227,10 @@ test('Find automatically on Linux: a Windows game under Proton, prefix and insta
     write(path.join(inGame, 'c.sav'), 'c', 1000);
     const game = { name: 'Foo', steamAppId: PBZ, installDir: install };
     const opts = { platform: 'linux', home: pc.home, env: {}, steamDir: pc.steam, steamDirs: [pc.steam] };
+    // Windows can open the fixture regardless of the spelling in the wiki.
+    const comparable = (paths) => process.platform === 'win32' ? paths.map((file) => file.toLowerCase()) : paths;
     const found = candidatesFor(WIKI, game, opts).map((f) => f.path);
-    assert.deepStrictEqual(found, [inGame, docs, roaming]);
+    assert.deepStrictEqual(comparable(found), comparable([inGame, docs, roaming]));
     // a non-Steam game GameVault runs in compatdata/<game id>
     const own = makePrefix(pc.steam, 'gv-123');
     const ownSave = path.join(own, 'drive_c', 'users', 'steamuser', 'AppData', 'Local', 'FooGame', 'Saved', 'SaveGames');
@@ -236,7 +238,7 @@ test('Find automatically on Linux: a Windows game under Proton, prefix and insta
     assert.deepStrictEqual(candidatesFor(WIKI, { name: 'Foo', id: 'gv-123' }, opts).map((f) => f.path), [ownSave]);
     // never run yet (no prefix): the install folder still counts
     fs.rmSync(path.join(pc.mnt, 'steamapps', 'compatdata'), { recursive: true });
-    assert.deepStrictEqual(candidatesFor(WIKI, game, opts).map((f) => f.path), [inGame]);
+    assert.deepStrictEqual(comparable(candidatesFor(WIKI, game, opts).map((f) => f.path)), comparable([inGame]));
   } finally { pc.done(); }
 });
 
