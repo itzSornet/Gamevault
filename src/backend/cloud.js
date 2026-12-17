@@ -63,7 +63,9 @@ function listFiles(root) {
       else if (e.isFile()) {
         const st = fs.statSync(full);
         total += st.size;
-        files.push({ p: r, size: st.size, mtime: Math.round(st.mtimeMs), full });
+        // Keep sub-millisecond precision: two same-size writes in the same
+        // millisecond are different saves, not an unchanged folder.
+        files.push({ p: r, size: st.size, mtime: st.mtimeMs, full });
         if (files.length > MAX_FILES) throw err('TOO_BIG', 'That save folder has too many files to back up.');
         if (total > MAX_RAW) throw err('TOO_BIG', 'That save folder is too big to back up (over 400 MB).');
       }
