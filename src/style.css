@@ -3741,14 +3741,15 @@ html:is([data-ui-motion='reduced'], [data-ui-motion='off']) .gv-logo3d .gvx-logo
   box-shadow: inset 0 0 0 1px transparent;
   transition: box-shadow 220ms var(--ease-out-quart, ease), color 150ms;
 }
-.sidebar .side-item.side-wish::after {
+/* The dock uses this pseudo-element for the button's tooltip. */
+html:not([data-ui-nav='dock']) .sidebar .side-item.side-wish::after {
   content: '';
   position: absolute; inset: 0;
   background: linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.16) 50%, transparent 70%);
   transform: translateX(-110%);
   pointer-events: none;
 }
-.sidebar .side-item.side-wish:hover::after { transform: translateX(110%); transition: transform 760ms cubic-bezier(0.22, 0.8, 0.3, 1); }
+html:not([data-ui-nav='dock']) .sidebar .side-item.side-wish:hover::after { transform: translateX(110%); transition: transform 760ms cubic-bezier(0.22, 0.8, 0.3, 1); }
 .sidebar .side-item.side-wish:hover {
   background: linear-gradient(100deg, rgba(var(--wish-rgb), 0.12), rgba(var(--wish-rgb), 0.03) 72%) !important;
   box-shadow: inset 0 0 0 1px rgba(var(--wish-rgb), 0.26);
@@ -3763,10 +3764,10 @@ html:is([data-ui-motion='reduced'], [data-ui-motion='off']) .gv-logo3d .gvx-logo
 .sidebar .side-wish.is-active b { color: var(--wish-ink) !important; background: var(--wish) !important; }
 .sidebar .side-wish:focus-visible { outline: 2px solid rgba(var(--wish-rgb), 0.7); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
-  .sidebar .side-item.side-wish:hover::after { transition: none; }
+  html:not([data-ui-nav='dock']) .sidebar .side-item.side-wish:hover::after { transition: none; }
 }
 /* the same, from Settings → Appearance → Motion */
-html:is([data-ui-motion='reduced'], [data-ui-motion='off']) .sidebar .side-item.side-wish:hover::after { transition: none; }
+html:is([data-ui-motion='reduced'], [data-ui-motion='off']):not([data-ui-nav='dock']) .sidebar .side-item.side-wish:hover::after { transition: none; }
 
 /* the sliding pill steps aside while the wishlist is open */
 .sidebar .side-pill { transition: opacity 180ms ease !important; }
