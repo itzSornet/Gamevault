@@ -237,7 +237,7 @@ function setLinuxAutostart(enable) {
   try {
     if (enable) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const entry = platform.autostartDesktopEntry(linuxRuntime.selfCommand(process.env, app.getPath('exe')), [...linuxRuntime.LAUNCH_ARGS, '--hidden']);
+      const entry = platform.autostartDesktopEntry(linuxRuntime.selfCommand(process.env, app.getPath('exe')), ['--hidden']);
       fs.writeFileSync(file, entry, 'utf-8');
     } else if (fs.existsSync(file)) {
       fs.unlinkSync(file);
@@ -791,8 +791,8 @@ function createWindow() {
     else win.webContents.setZoomFactor(uiZoom);
   });
 
-  win.webContents.on('console-message', (_e, level, message) => {
-    if (level >= 2) console.log('[renderer]', message);
+  win.webContents.on('console-message', ({ level, message }) => {
+    if (level === 'warning' || level === 'error') console.log('[renderer]', message);
   });
 
   // Close to tray instead of quitting. On Linux the window manager's close
@@ -2160,16 +2160,11 @@ app.whenReady().then(() => {
   else if (launchMode.capture === 'record') Capture.toggleRecording();
 
   const { session } = require('electron');
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    if (permission === 'media') {
-      callback(true);
-    } else {
-      callback(false);
-    }
+  // Electron distinguishes desktop streams from camera/microphone access.
+  session.defaultSession.setPermissionRequestHandler((contents, permission, callback) => {
+    callback(Capture.allowsPermission(contents, permission));
   });
-  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
-    return permission === 'media';
-  });
+  session.defaultSession.setPermissionCheckHandler(Capture.allowsPermission);
   // Keep SteamGridDB picker images in Chromium's cache for 3 days.
   installSgdbImageCaching(session.defaultSession);
 });
@@ -2189,8 +2184,8 @@ function isAppPage(url) {
   } catch (_) { return false; }
 }
 app.on('web-contents-created', (_e, contents) => {
-  contents.on('will-navigate', (e, url) => {
-    if (!isAppPage(url)) e.preventDefault();
+  contents.on('will-navigate', (e) => {
+    if (!isAppPage(e.url)) e.preventDefault();
   });
   contents.setWindowOpenHandler(({ url }) => {
     try {

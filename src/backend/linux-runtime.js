@@ -25,11 +25,6 @@ function selfCommand(env = process.env, exePath = '') {
   return env.APPIMAGE || exePath;
 }
 
-// Electron 29 only goes native Wayland when this is on the command line it was
-// started with (setting it from main.js is too late). Desktop entries carry it;
-// on X11 it does nothing.
-const LAUNCH_ARGS = ['--ozone-platform-hint=auto'];
-
 // Linux-only startup flags. Compositor keybinds on Wayland run
 // `gamevault --screenshot` / `--record`; when GameVault was not already
 // running these arrived on the first launch and were ignored, opening the
@@ -78,6 +73,6 @@ function trayHostAvailable(execFileSync) {
 }
 
 module.exports = {
-  passwordStoreSwitch, selfCommand, LAUNCH_ARGS,
+  passwordStoreSwitch, selfCommand,
   linuxLaunchMode, linuxCloseAction, trayHostAvailable,
 };

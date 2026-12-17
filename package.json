@@ -1,5 +1,6 @@
 {
   "name": "gamevault",
+  "desktopName": "gamevault.desktop",
   "version": "2.1.0",
   "description": "Modern personal game library manager, playtime tracker, and launcher.",
   "main": "main.js",
@@ -72,9 +73,8 @@
         }
       ],
       "executableName": "gamevault",
-      "executableArgs": [
-        "--ozone-platform-hint=auto"
-      ],
+      "syncDesktopName": true,
+      "executableArgs": [],
       "icon": "src/icon.png",
       "category": "Game",
       "maintainer": "itzSornet <itzsornet@users.noreply.github.com>",
@@ -105,8 +105,8 @@
     }
   },
   "devDependencies": {
-    "electron": "^29.4.6",
-    "electron-builder": "^24.0.0"
+    "electron": "45.8.1",
+    "electron-builder": "26.18.0"
   },
   "dependencies": {
     "electron-updater": "^6.8.9"

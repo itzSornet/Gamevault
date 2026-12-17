@@ -18,3 +18,14 @@ test('portal selection without an ID keeps native constraints and ambiguous sour
   assert.throws(() => selectSource([src, src], second, displays), /identify/);
   assert.throws(() => selectSource([{ display_id: '1' }], second, displays), /identify/);
 });
+
+test('only the active recorder can request desktop or microphone access', () => {
+  const { recorderPermission } = require('../src/backend/capture-display');
+  const recorder = {};
+  for (const permission of ['display-capture', 'media']) {
+    assert.equal(recorderPermission(recorder, recorder, permission), true);
+    assert.equal(recorderPermission(recorder, {}, permission), false);
+    assert.equal(recorderPermission(null, null, permission), false);
+  }
+  assert.equal(recorderPermission(recorder, recorder, 'geolocation'), false);
+});

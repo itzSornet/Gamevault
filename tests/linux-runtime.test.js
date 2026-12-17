@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { passwordStoreSwitch, selfCommand, LAUNCH_ARGS, linuxLaunchMode, linuxCloseAction, trayHostAvailable } = require('../src/backend/linux-runtime.js');
+const { passwordStoreSwitch, selfCommand, linuxLaunchMode, linuxCloseAction, trayHostAvailable } = require('../src/backend/linux-runtime.js');
 const platform = require('../src/backend/platform.js');
 
 test('keyring: desktops Chromium knows keep their own choice', () => {
@@ -27,25 +27,16 @@ test('self command: the AppImage file, not its temporary mount', () => {
   assert.equal(selfCommand({}, '/opt/gamevault/gamevault'), '/opt/gamevault/gamevault');
 });
 
-test('launch args ask for native Wayland when available', () => {
-  assert.deepEqual(LAUNCH_ARGS, ['--ozone-platform-hint=auto']);
-});
-
 test('Wayland is reported only when the process really chose the Wayland backend', () => {
   const waylandEnv = { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-1' };
   const argv = (...args) => ['gamevault', ...args];
-  assert.equal(platform.isWayland(waylandEnv, argv('--ozone-platform-hint=auto'), 'linux'), true);
-  assert.equal(platform.isWayland(waylandEnv, argv('--ozone-platform=wayland'), 'linux'), true);
-  assert.equal(platform.isWayland({ ...waylandEnv, ELECTRON_OZONE_PLATFORM_HINT: 'auto' }, argv(), 'linux'), true);
-  // Electron 29 defaults to XWayland when it was not told to use Wayland
-  assert.equal(platform.isWayland(waylandEnv, argv(), 'linux'), false);
-  // an explicit X11/ozone choice wins over the hint
-  assert.equal(platform.isWayland(waylandEnv, argv('--ozone-platform=x11', '--ozone-platform-hint=auto'), 'linux'), false);
-  assert.equal(platform.isWayland(waylandEnv, argv('--ozone-platform-hint=x11'), 'linux'), false);
-  // X11 session, or any non-Linux OS, is never Wayland
-  assert.equal(platform.isWayland({ XDG_SESSION_TYPE: 'x11' }, argv('--ozone-platform-hint=auto'), 'linux'), false);
-  assert.equal(platform.isWayland(waylandEnv, argv('--ozone-platform-hint=auto'), 'win32'), false);
-  assert.equal(platform.isWayland(waylandEnv, argv('--ozone-platform-hint=auto'), 'darwin'), false);
+  assert.equal(platform.isWayland(waylandEnv, argv(), 'linux'), true);
+  assert.equal(platform.isWayland(waylandEnv, argv('--ozone-platform=x11'), 'linux'), false);
+  assert.equal(platform.isWayland({ WAYLAND_DISPLAY: 'wayland-0' }, argv(), 'linux'), false);
+  assert.equal(platform.isWayland({}, argv('--ozone-platform=wayland'), 'linux'), true);
+  assert.equal(platform.isWayland({ XDG_SESSION_TYPE: 'x11' }, argv(), 'linux'), false);
+  assert.equal(platform.isWayland(waylandEnv, argv(), 'win32'), false);
+  assert.equal(platform.isWayland(waylandEnv, argv(), 'darwin'), false);
 });
 
 test('Linux first launch starts hidden for autostart and compositor capture flags; Windows does not', () => {

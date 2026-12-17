@@ -20,10 +20,15 @@ function selectSource(sources, target, displays) {
   if (sources.length !== 1) throw new Error('Could not identify the selected display');
   const src = sources[0];
   const display = displays.find(d => matches(src, d));
-  if (target && displays.length > 1 && display !== target) {
+  if (target && displays.length > 1) {
     throw new Error('Could not identify the display under the pointer');
   }
   return { src, ...(display ? pixelSize(display) : {}) };
 }
 
-module.exports = { selectSource, pixelSize };
+function recorderPermission(recorder, requester, permission) {
+  return !!recorder && requester === recorder &&
+    (permission === 'media' || permission === 'display-capture');
+}
+
+module.exports = { selectSource, pixelSize, recorderPermission };

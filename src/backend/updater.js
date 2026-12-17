@@ -198,10 +198,6 @@ function initUpdater(win, onBeforeQuit) {
     if (UPDATES_DISABLED || MANUAL_UPDATE) return false;
     if (typeof onBeforeQuit === 'function') onBeforeQuit();
     if (app.isPackaged) {
-      // The updated AppImage is started with this process's environment and no
-      // arguments, so it would miss the desktop entry's --ozone-platform-hint
-      // and come back under XWayland. The variable does the same job.
-      if (process.env.APPIMAGE && !process.env.ELECTRON_OZONE_PLATFORM_HINT) process.env.ELECTRON_OZONE_PLATFORM_HINT = 'auto';
       autoUpdater.quitAndInstall(false, true);
     } else {
       if (mainWindow && !mainWindow.isDestroyed()) {

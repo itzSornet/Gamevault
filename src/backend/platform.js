@@ -45,32 +45,15 @@ const ICON_BY_PLATFORM = {
 function isWindows() { return PLATFORM === 'win32'; }
 function isLinux() { return PLATFORM === 'linux'; }
 
-// Whether this Electron process is really running as a native Wayland client.
-// Electron 29 still defaults to X11 (XWayland) on a Wayland desktop unless it
-// was started with --ozone-platform-hint=auto / --ozone-platform=wayland (or
-// ELECTRON_OZONE_PLATFORM_HINT). A bare WAYLAND_DISPLAY only says the session
-// is Wayland; treating that as native Wayland disabled X11 global shortcuts
-// and showed "Wayland" in About while the window was actually on XWayland.
-function ozonePlatform(env = process.env, argv = process.argv) {
-  const args = Array.isArray(argv) ? argv.slice(1) : [];
-  let pick = '';
-  for (const raw of args) {
-    const arg = String(raw);
-    if (arg.startsWith('--ozone-platform=')) pick = arg.slice('--ozone-platform='.length);
-  }
-  if (pick) return pick;
-  for (const raw of args) {
-    const arg = String(raw);
-    if (arg.startsWith('--ozone-platform-hint=')) pick = arg.slice('--ozone-platform-hint='.length);
-  }
-  return pick || env.ELECTRON_OZONE_PLATFORM_HINT || '';
-}
-
+// Electron 38+ selects native Wayland from the session type by default.
+// An explicit --ozone-platform=x11 still opts into XWayland.
 function isWayland(env = process.env, argv = process.argv, platformName = PLATFORM) {
   if (platformName !== 'linux') return false;
-  if (!(env.XDG_SESSION_TYPE === 'wayland' || env.WAYLAND_DISPLAY)) return false;
-  const pick = ozonePlatform(env, argv);
-  return pick === 'auto' || pick === 'wayland';
+  let backend = 'auto';
+  for (const arg of argv.slice(1)) {
+    if (arg.startsWith('--ozone-platform=')) backend = arg.slice('--ozone-platform='.length);
+  }
+  return backend === 'wayland' || (backend === 'auto' && env.XDG_SESSION_TYPE === 'wayland');
 }
 
 function iconFile() { return ICON_BY_PLATFORM[PLATFORM] || 'icon.png'; }
@@ -790,7 +773,6 @@ module.exports = {
   isWindows,
   isLinux,
   isWayland,
-  ozonePlatform,
   iconFile,
   classifyExecutable,
   hasExecBit,

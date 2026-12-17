@@ -68,5 +68,4 @@ packaging/pacman/build-pacman.sh <ver> dist/GameVault-<ver>.AppImage dist/pacman
 - `appId` `com.gamevault.app`, `productName` `GameVault`, package/executable name
   `gamevault`: the settings folder is `~/.config/GameVault`, the same one 1.3.1
   used, so an update opens the existing library.
-- Desktop entries start GameVault with `--ozone-platform-hint=auto` (native
-  Wayland where there is one). Electron 29 only takes this from the command line.
+- Electron selects native Wayland automatically. Pass `--ozone-platform=x11` to use XWayland.

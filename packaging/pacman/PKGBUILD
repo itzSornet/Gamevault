@@ -1,6 +1,6 @@
 # Maintainer: itzSornet <itzsornet@users.noreply.github.com>
 pkgname=gamevault
-pkgver=2.0.1
+pkgver=2.1.0
 pkgrel=1
 pkgdesc="Modern personal game library manager, playtime tracker, and launcher"
 arch=('x86_64')
@@ -62,17 +62,14 @@ package() {
   chmod -R a+rX "${pkgdir}/opt/gamevault"
   chmod 755 "${pkgdir}/opt/gamevault"
 
-  # Executable on PATH: a wrapper, so `gamevault --screenshot` from a Wayland
-  # compositor keybind carries the native-Wayland flag itself.
   install -dm755 "${pkgdir}/usr/bin"
-  printf '#!/bin/sh\nexec /opt/gamevault/gamevault --ozone-platform-hint=auto "$@"\n' > "${pkgdir}/usr/bin/gamevault"
+  printf '#!/bin/sh\nexec /opt/gamevault/gamevault "$@"\n' > "${pkgdir}/usr/bin/gamevault"
   chmod 755 "${pkgdir}/usr/bin/gamevault"
 
   # Desktop entry
   install -Dm644 "${srcdir}/gamevault.desktop" \
     "${pkgdir}/usr/share/applications/gamevault.desktop"
 
-  # The bundle files its icon under the non-standard hicolor/0x0 path
-  install -Dm644 "${pkgdir}/opt/gamevault/usr/share/icons/hicolor/0x0/apps/gamevault.png" \
+  install -Dm644 "${pkgdir}/opt/gamevault/gamevault.png" \
     "${pkgdir}/usr/share/icons/hicolor/256x256/apps/gamevault.png"
 }

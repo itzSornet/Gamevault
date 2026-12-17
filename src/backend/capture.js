@@ -8,6 +8,9 @@ const fs = require('fs');
 const path = require('path');
 const { writeJsonAtomicSync } = require('./data.js');
 
+const { selectSource, pixelSize, recorderPermission } = require('./capture-display.js');
+const platform = require('./platform.js');
+
 let opts = null;
 let recWin = null;
 let rec = null; // { part, file, game, stopping }
@@ -73,9 +76,6 @@ function notify(title, body) {
 }
 
 // the screen the player is on: where the pointer is
-const { selectSource, pixelSize } = require('./capture-display.js');
-const platform = require('./platform.js');
-
 async function screenSource(withThumb) {
   // The portal chooses the output. Wayland does not expose global cursor coordinates.
   const portal = platform.isWayland();
@@ -179,6 +179,7 @@ function finish(result) {
   let size = 0;
   try { size = fs.statSync(r.part).size; } catch (_) {}
   if (!result || !result.ok || size === 0) {
+    console.warn('[capture] recording failed:', result?.error || 'empty clip');
     try { fs.rmSync(r.part, { force: true }); } catch (_) {}
     notify('Recording failed', (result && result.error) || 'Nothing was recorded');
     return;
@@ -224,4 +225,10 @@ function shutdown() {
   });
 }
 
-module.exports = { setup, screenshot, toggleRecording, stopRecording, shutdown, readIndex, untag, isRecording: () => !!rec };
+// Only the hidden recorder may open a stream, and only during a capture.
+function allowsPermission(contents, permission) {
+  const recorder = rec && recWin && !recWin.isDestroyed() && recWin.webContents;
+  return recorderPermission(recorder, contents, permission);
+}
+
+module.exports = { allowsPermission, setup, screenshot, toggleRecording, stopRecording, shutdown, readIndex, untag, isRecording: () => !!rec };

@@ -103,21 +103,18 @@ install_appimage() {
   chmod 755 "$tmp/GameVault.AppImage"
 
   # the icon from inside the AppImage (extracting needs no FUSE)
-  ( cd "$tmp" && ./GameVault.AppImage --appimage-extract 'usr/share/icons/hicolor/0x0/apps/gamevault.png' >/dev/null 2>&1 ) || true
+  ( cd "$tmp" && ./GameVault.AppImage --appimage-extract 'usr/share/icons/hicolor/256x256/apps/gamevault.png' >/dev/null 2>&1 ) || true
 
   say "Installing to $dir"
   as_user mkdir -p "$dir" "$apps" "$bin" "$icons"
   as_user install -m 755 "$tmp/GameVault.AppImage" "$dir/GameVault.AppImage"
-  if [ -f "$tmp/squashfs-root/usr/share/icons/hicolor/0x0/apps/gamevault.png" ]; then
-    as_user install -m 644 "$tmp/squashfs-root/usr/share/icons/hicolor/0x0/apps/gamevault.png" "$icons/gamevault.png"
+  if [ -f "$tmp/squashfs-root/usr/share/icons/hicolor/256x256/apps/gamevault.png" ]; then
+    as_user install -m 644 "$tmp/squashfs-root/usr/share/icons/hicolor/256x256/apps/gamevault.png" "$icons/gamevault.png"
   fi
-  # A wrapper, not a symlink: `gamevault --screenshot` from a Wayland compositor
-  # keybind must carry --ozone-platform-hint=auto itself, or the first launch
-  # starts under XWayland.
   as_user rm -f "$bin/gamevault"
   as_user tee "$bin/gamevault" >/dev/null <<EOF
 #!/bin/sh
-exec "$dir/GameVault.AppImage" --ozone-platform-hint=auto "\$@"
+exec "$dir/GameVault.AppImage" "\$@"
 EOF
   as_user chmod 755 "$bin/gamevault"
   # a fixed file name: the AppImage updates itself in place, the entry stays valid
@@ -127,11 +124,11 @@ Type=Application
 Name=GameVault
 GenericName=Game Library & Tracker
 Comment=Modern personal game library manager, playtime tracker, and launcher
-Exec="$dir/GameVault.AppImage" --ozone-platform-hint=auto %U
+Exec="$dir/GameVault.AppImage" %U
 Icon=gamevault
 Terminal=false
 StartupNotify=true
-StartupWMClass=GameVault
+StartupWMClass=gamevault
 Categories=Game;Utility;
 Keywords=game;launcher;steam;epic;tracker;library;
 EOF
